@@ -178,6 +178,25 @@ export interface SessionFlowIntelligence {
   readonly summary: string;
 }
 
+export type Ovm9ScenarioId = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+export type AnchorSideDrift = "STRONG" | "WTT" | "WTB";
+export type ReversalActionStatus = "ACTIVE" | "RESTRICTED" | "GATED";
+
+export interface Ovm9ScenarioMatrix {
+  readonly scenarioId: Ovm9ScenarioId;
+  readonly code: `OVM-9 #${Ovm9ScenarioId}`;
+  readonly title: string;
+  readonly supportDrift: AnchorSideDrift;
+  readonly resistanceDrift: AnchorSideDrift;
+  readonly bias: "RANGE_BOUND" | "BULLISH" | "BEARISH" | "HIGH_RISK";
+  readonly oneSidedGating: "BULLISH_ONLY" | "BEARISH_ONLY" | "NONE";
+  readonly eosAction: string;
+  readonly eorAction: string;
+  readonly eosStatus: ReversalActionStatus;
+  readonly eorStatus: ReversalActionStatus;
+  readonly summary: string;
+}
+
 export interface OptionChainIntelligenceResult {
   readonly underlying: string;
   readonly spotPrice: number;
@@ -189,11 +208,142 @@ export interface OptionChainIntelligenceResult {
   readonly pdiTop: PdiDriftIndex;
   readonly pdiBot: PdiDriftIndex;
   readonly ovm9: Ovm9Matrix;
+  readonly scenarioMatrix: Ovm9ScenarioMatrix;
   readonly sessionFlow: SessionFlowIntelligence;
   readonly rsbExecution: RsbExecutionMatrix;
   readonly d1ScalpPlan: D1ScalpPlan;
   readonly topDownRange: TopDownRangeMatrix;
   readonly strikeOverlays: ReadonlyMap<number, StrikeIntelligenceOverlay>;
+}
+
+const toDriftLabel = (d: PdiDriftDirection): AnchorSideDrift =>
+  d === "TOP" ? "WTT" : d === "BOTTOM" ? "WTB" : "STRONG";
+
+/**
+ * Maps the 3x3 Support (PDI-Bot) x Resistance (PDI-Top) matrix to EagleBABA OVM-9 (#1-#9)
+ * and Trading @ EOS / Trading @ EOR execution guidance.
+ */
+export function classifyOvm9Scenario(
+  supportDirection: PdiDriftDirection,
+  resistanceDirection: PdiDriftDirection,
+): Ovm9ScenarioMatrix {
+  const s = toDriftLabel(supportDirection);
+  const r = toDriftLabel(resistanceDirection);
+  const key = `${s}:${r}` as const;
+
+  const table: Record<string, Omit<Ovm9ScenarioMatrix, "supportDrift" | "resistanceDrift">> = {
+    "STRONG:STRONG": {
+      scenarioId: 1,
+      code: "OVM-9 #1",
+      title: "Range-Bound Equilibrium",
+      bias: "RANGE_BOUND",
+      oneSidedGating: "NONE",
+      eosStatus: "ACTIVE",
+      eorStatus: "ACTIVE",
+      eosAction: "CE @ EOS",
+      eorAction: "PE @ EOR",
+      summary: "Both Support and Resistance anchors are Strong; mean-reversion CE @ EOS and PE @ EOR active.",
+    },
+    "STRONG:WTT": {
+      scenarioId: 2,
+      code: "OVM-9 #2",
+      title: "Bullish Pressure (Res WTT)",
+      bias: "BULLISH",
+      oneSidedGating: "BULLISH_ONLY",
+      eosStatus: "RESTRICTED",
+      eorStatus: "ACTIVE",
+      eosAction: "EOS Restricted / Cautious",
+      eorAction: "PE Only @ EOR / EOD",
+      summary: "Resistance WTT (↑) creates upward pull; EOS cautious, fade only at EOR / EOD.",
+    },
+    "STRONG:WTB": {
+      scenarioId: 3,
+      code: "OVM-9 #3",
+      title: "Bearish Pressure (Res WTB)",
+      bias: "BEARISH",
+      oneSidedGating: "BEARISH_ONLY",
+      eosStatus: "ACTIVE",
+      eorStatus: "RESTRICTED",
+      eosAction: "CE Only @ EOS / EOD",
+      eorAction: "EOR Restricted / Cautious",
+      summary: "Resistance WTB (↓) caps rallies; EOR cautious, CE bounce only at EOS / EOD.",
+    },
+    "WTT:STRONG": {
+      scenarioId: 4,
+      code: "OVM-9 #4",
+      title: "Bullish Pressure (Sup WTT)",
+      bias: "BULLISH",
+      oneSidedGating: "BULLISH_ONLY",
+      eosStatus: "RESTRICTED",
+      eorStatus: "ACTIVE",
+      eosAction: "EOS Restricted / Cautious",
+      eorAction: "PE Only @ EOR / EOD",
+      summary: "Support WTT (↑) pushes floor higher; EOS cautious, PE only at EOR / EOD.",
+    },
+    "WTB:STRONG": {
+      scenarioId: 5,
+      code: "OVM-9 #5",
+      title: "Bearish Pressure (Sup WTB)",
+      bias: "BEARISH",
+      oneSidedGating: "BEARISH_ONLY",
+      eosStatus: "ACTIVE",
+      eorStatus: "RESTRICTED",
+      eosAction: "CE Only @ EOS / EOD",
+      eorAction: "EOR Restricted / Cautious",
+      summary: "Support WTB (↓) weakens floor; EOR cautious, CE only at EOS / EOD.",
+    },
+    "WTT:WTT": {
+      scenarioId: 6,
+      code: "OVM-9 #6",
+      title: "Bullrun / Momentum Surge",
+      bias: "BULLISH",
+      oneSidedGating: "BULLISH_ONLY",
+      eosStatus: "GATED",
+      eorStatus: "ACTIVE",
+      eosAction: "EOS Gated (Bullrun)",
+      eorAction: "PE Only @ Extreme EOR",
+      summary: "Both anchors WTT (↑); direction-gated bullish bias with PE only at extreme EOR.",
+    },
+    "WTB:WTB": {
+      scenarioId: 7,
+      code: "OVM-9 #7",
+      title: "Bloodbath / Cascade Breakdown",
+      bias: "BEARISH",
+      oneSidedGating: "BEARISH_ONLY",
+      eosStatus: "ACTIVE",
+      eorStatus: "GATED",
+      eosAction: "CE Only @ Extreme EOS",
+      eorAction: "EOR Gated (Bloodbath)",
+      summary: "Both anchors WTB (↓); direction-gated bearish bias with CE only at extreme EOS.",
+    },
+    "WTT:WTB": {
+      scenarioId: 8,
+      code: "OVM-9 #8",
+      title: "Dual-Side Trap / Both-Side Risky",
+      bias: "HIGH_RISK",
+      oneSidedGating: "NONE",
+      eosStatus: "GATED",
+      eorStatus: "GATED",
+      eosAction: "EOS Gated / Wait",
+      eorAction: "EOR Gated / Wait",
+      summary: "Support WTT (↑) vs Resistance WTB (↓) compresses range into two-sided trap; wait.",
+    },
+    "WTB:WTT": {
+      scenarioId: 9,
+      code: "OVM-9 #9",
+      title: "Diverging Expansion / Both-Side Risky",
+      bias: "HIGH_RISK",
+      oneSidedGating: "NONE",
+      eosStatus: "GATED",
+      eorStatus: "GATED",
+      eosAction: "EOS Gated / Wait",
+      eorAction: "EOR Gated / Wait",
+      summary: "Support WTB (↓) vs Resistance WTT (↑) expands volatility on both sides; wait.",
+    },
+  };
+
+  const entry = table[key] ?? table["STRONG:STRONG"];
+  return { ...entry, supportDrift: s, resistanceDrift: r };
 }
 
 /** Classify explicit pressure-judgment state for an anchor side */
@@ -637,6 +787,8 @@ export function computeOptionChainIntelligence(
     description: ovmDescription,
   };
 
+  const scenarioMatrix = classifyOvm9Scenario(pdiBot.direction, pdiTop.direction);
+
   // =========================================================================
   // 4. REVERSAL & STRETCH BANDS (RSB) & EXECUTION MATRIX
   // Conservative Entry, Aggressive Entry, Invalidation Stop, Targets (T1, T2, T3)
@@ -651,20 +803,40 @@ export function computeOptionChainIntelligence(
   let oneSidedGating: "BEARISH_ONLY" | "BULLISH_ONLY" | "NONE" = "NONE";
   let suppressedSide: "BULLISH" | "BEARISH" | null = null;
 
-  if (ovmRegime === "Momentum Surge") {
+  if (scenarioMatrix.scenarioId === 8 || scenarioMatrix.scenarioId === 9) {
+    tradeSide = "WAIT";
+    oneSidedGating = "NONE";
+    suppressedSide = null;
+  } else if (ovmRegime === "Momentum Surge") {
     tradeSide = "BUY_CE";
     oneSidedGating = "BULLISH_ONLY";
     suppressedSide = "BEARISH";
   } else if (ovmRegime === "Slight Bullish") {
     tradeSide = "BUY_CE";
+    if (scenarioMatrix.oneSidedGating === "BULLISH_ONLY") {
+      oneSidedGating = "BULLISH_ONLY";
+      suppressedSide = "BEARISH";
+    }
   } else if (ovmRegime === "Cascade Breakdown") {
     tradeSide = "BUY_PE";
     oneSidedGating = "BEARISH_ONLY";
     suppressedSide = "BULLISH";
   } else if (ovmRegime === "Slight Bearish") {
     tradeSide = "BUY_PE";
+    if (scenarioMatrix.oneSidedGating === "BEARISH_ONLY") {
+      oneSidedGating = "BEARISH_ONLY";
+      suppressedSide = "BULLISH";
+    }
   } else {
     tradeSide = "WAIT";
+    if (
+      ovmRegime !== "Dual-Side Trap (Type A)" &&
+      ovmRegime !== "Dual-Side Trap (Type B)" &&
+      scenarioMatrix.oneSidedGating !== "NONE"
+    ) {
+      oneSidedGating = scenarioMatrix.oneSidedGating;
+      suppressedSide = scenarioMatrix.oneSidedGating === "BULLISH_ONLY" ? "BEARISH" : "BULLISH";
+    }
   }
 
   let conservativeEntry = pazSup.reversalPrice;
@@ -719,6 +891,9 @@ export function computeOptionChainIntelligence(
   if (isOpeningSettlementWindow(timestamp)) {
     tradable = false;
     tradeReason = "WAIT: Opening Settlement 09:15-09:20";
+  } else if (scenarioMatrix.scenarioId === 8 || scenarioMatrix.scenarioId === 9) {
+    tradable = false;
+    tradeReason = `WAIT: ${scenarioMatrix.code} (${scenarioMatrix.title})`;
   } else if (ovmRegime === "Cascade Breakdown" && tradeSide === "BUY_CE") {
     tradable = false;
     tradeReason = "WAIT: Regime Invalidation (Cascade Breakdown)";
@@ -969,6 +1144,7 @@ export function computeOptionChainIntelligence(
     pdiTop,
     pdiBot,
     ovm9,
+    scenarioMatrix,
     sessionFlow,
     rsbExecution,
     d1ScalpPlan,

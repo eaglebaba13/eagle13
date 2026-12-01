@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  classifyOvm9Scenario,
   computeOptionChainIntelligence,
   isOpeningSettlementWindow,
   resolveStrikeStep,
@@ -328,5 +329,43 @@ describe("optionChainIntelligence Engine", () => {
     expect(momRes.sessionFlow.oiProfile).toBe("DIRECTIONAL_MOMENTUM");
     expect(momRes.sessionFlow.atmVolumeDominance).toBe("CALL");
     expect(momRes.sessionFlow.flowBias).toBe("CALL_FLOW_EDGE");
+  });
+
+  it("classifies all 9 OVM-9 Support x Resistance combinations and Trading @ EOS / EOR rules", () => {
+    const cases = [
+      { sup: "STRONG", res: "STRONG", id: 1, bias: "RANGE_BOUND", gating: "NONE", eos: "ACTIVE", eor: "ACTIVE" },
+      { sup: "STRONG", res: "TOP", id: 2, bias: "BULLISH", gating: "BULLISH_ONLY", eos: "RESTRICTED", eor: "ACTIVE" },
+      { sup: "STRONG", res: "BOTTOM", id: 3, bias: "BEARISH", gating: "BEARISH_ONLY", eos: "ACTIVE", eor: "RESTRICTED" },
+      { sup: "TOP", res: "STRONG", id: 4, bias: "BULLISH", gating: "BULLISH_ONLY", eos: "RESTRICTED", eor: "ACTIVE" },
+      { sup: "BOTTOM", res: "STRONG", id: 5, bias: "BEARISH", gating: "BEARISH_ONLY", eos: "ACTIVE", eor: "RESTRICTED" },
+      { sup: "TOP", res: "TOP", id: 6, bias: "BULLISH", gating: "BULLISH_ONLY", eos: "GATED", eor: "ACTIVE" },
+      { sup: "BOTTOM", res: "BOTTOM", id: 7, bias: "BEARISH", gating: "BEARISH_ONLY", eos: "ACTIVE", eor: "GATED" },
+      { sup: "TOP", res: "BOTTOM", id: 8, bias: "HIGH_RISK", gating: "NONE", eos: "GATED", eor: "GATED" },
+      { sup: "BOTTOM", res: "TOP", id: 9, bias: "HIGH_RISK", gating: "NONE", eos: "GATED", eor: "GATED" },
+    ] as const;
+
+    for (const c of cases) {
+      const m = classifyOvm9Scenario(c.sup, c.res);
+      expect(m.scenarioId).toBe(c.id);
+      expect(m.code).toBe(`OVM-9 #${c.id}`);
+      expect(m.bias).toBe(c.bias);
+      expect(m.oneSidedGating).toBe(c.gating);
+      expect(m.eosStatus).toBe(c.eos);
+      expect(m.eorStatus).toBe(c.eor);
+    }
+
+    // End-to-end check: mockCallStrikes is WTT (TOP) and mockPutStrikes is WTB (BOTTOM) -> OVM-9 #9 (WAIT)
+    const divergingRes = computeOptionChainIntelligence({
+      underlying: "NIFTY",
+      spotPrice: 25350,
+      atmStrike: 25350,
+      callStrikes: mockCallStrikes,
+      putStrikes: mockPutStrikes,
+      timestamp: "2026-11-23T11:30:00.000Z",
+    });
+    expect(divergingRes.scenarioMatrix.scenarioId).toBe(9);
+    expect(divergingRes.rsbExecution.side).toBe("WAIT");
+    expect(divergingRes.rsbExecution.tradable).toBe(false);
+    expect(divergingRes.rsbExecution.tradeReason).toContain("OVM-9 #9");
   });
 });

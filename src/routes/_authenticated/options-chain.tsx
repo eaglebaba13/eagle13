@@ -320,6 +320,9 @@ function LtpCalculatorPage() {
                   <span className="w-2 h-2 rounded-full bg-current animate-pulse" />
                   OVM-9: {ocIntelligence.ovm9.regime}
                 </div>
+                <span className="px-2.5 py-1 rounded-md text-[11px] font-bold border border-zinc-700 bg-[#11161f] text-zinc-200 tabular-nums">
+                  {ocIntelligence.scenarioMatrix.code}: {ocIntelligence.scenarioMatrix.title}
+                </span>
                 <span className="text-[11px] text-zinc-400 hidden sm:inline">
                   {ocIntelligence.ovm9.description}
                 </span>
@@ -607,6 +610,28 @@ function LtpCalculatorPage() {
                             : "BULLRUN · BULLISH ONLY"}
                         </span>
                       )}
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                          ocIntelligence.scenarioMatrix.eosStatus === "ACTIVE"
+                            ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                            : ocIntelligence.scenarioMatrix.eosStatus === "RESTRICTED"
+                              ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
+                              : "bg-rose-500/15 text-rose-300 border-rose-500/35"
+                        }`}
+                      >
+                        Trading @ EOS: {ocIntelligence.scenarioMatrix.eosAction}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                          ocIntelligence.scenarioMatrix.eorStatus === "ACTIVE"
+                            ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                            : ocIntelligence.scenarioMatrix.eorStatus === "RESTRICTED"
+                              ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
+                              : "bg-rose-500/15 text-rose-300 border-rose-500/35"
+                        }`}
+                      >
+                        Trading @ EOR: {ocIntelligence.scenarioMatrix.eorAction}
+                      </span>
                       <span
                         className={`px-2 py-0.5 rounded text-[10px] font-bold border tabular-nums ${
                           ocIntelligence.rsbExecution.slRiskTier === "TIGHT"

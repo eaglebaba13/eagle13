@@ -248,6 +248,32 @@ const DOMAIN_RULES: readonly DomainRule[] = [
     ].join("\n"),
   },
   {
+    id: "ovm9-scenarios",
+    patterns: [
+      /\bovm[-\s]*9\b.*(?:#?[1-9]|scenario|combination|matrix|eos|eor)/i,
+      /\btrading\s*@\s*(?:eos|eor)\b/i,
+      /\b9\s*scenarios?\b/i,
+    ],
+    en: [
+      "**EagleBABA OVM-9 (9 Support × Resistance Matrix & Trading @ EOS / EOR):**",
+      "• **#1 Strong + Strong:** Range-Bound (`CE @ EOS`, `PE @ EOR`).",
+      "• **#2 Strong + WTT (↑) / #4 WTT (↑) + Strong:** Bullish Pressure (`EOS` restricted/cautious, `PE` only at `EOR / EOD`).",
+      "• **#3 Strong + WTB (↓) / #5 WTB (↓) + Strong:** Bearish Pressure (`CE` only at `EOS / EOD`, `EOR` restricted/cautious).",
+      "• **#6 WTT (↑) + WTT (↑):** Bullrun / Momentum Surge (`EOS` gated, `PE` only at extreme `EOR`).",
+      "• **#7 WTB (↓) + WTB (↓):** Bloodbath / Cascade Breakdown (`CE` only at extreme `EOS`, `EOR` gated).",
+      "• **#8 WTT (↑) + WTB (↓) / #9 WTB (↓) + WTT (↑):** Dual-Side Trap / Diverging Expansion (`EOS` & `EOR` gated — wait).",
+    ].join("\n"),
+    hi: [
+      "**EagleBABA OVM-9 (9 Support × Resistance मैट्रिक्स व Trading @ EOS / EOR):**",
+      "• **#1 Strong + Strong:** Range-Bound (`CE @ EOS`, `PE @ EOR`)।",
+      "• **#2 Strong + WTT (↑) / #4 WTT (↑) + Strong:** Bullish Pressure (`EOS` सतर्क/सीमित, `PE` केवल `EOR / EOD` पर)।",
+      "• **#3 Strong + WTB (↓) / #5 WTB (↓) + Strong:** Bearish Pressure (`CE` केवल `EOS / EOD` पर, `EOR` सतर्क/सीमित)।",
+      "• **#6 WTT (↑) + WTT (↑):** Bullrun / Momentum Surge (`EOS` गेटेड, `PE` केवल एक्सट्रीम `EOR` पर)।",
+      "• **#7 WTB (↓) + WTB (↓):** Bloodbath / Cascade Breakdown (`CE` केवल एक्सट्रीम `EOS` पर, `EOR` गेटेड)।",
+      "• **#8 WTT (↑) + WTB (↓) / #9 WTB (↓) + WTT (↑):** Dual-Side Trap / Diverging Expansion (`EOS` व `EOR` दोनों गेटेड — प्रतीक्षा करें)।",
+    ].join("\n"),
+  },
+  {
     id: "dual-side-trap",
     patterns: [
       /\bdual[-\s]*side\s*trap\b/i,

@@ -1504,10 +1504,10 @@ function LiveChartSelection({
                       ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
                       : "bg-zinc-900 text-zinc-300 border-zinc-700"
                 }`}
-                title={`${ocIntelligence.sessionFlow.summary} — ${ocIntelligence.sessionFlow.deltaOiContrastNote}`}
+                title={`${ocIntelligence.scenarioMatrix.code} (${ocIntelligence.scenarioMatrix.eosAction} · ${ocIntelligence.scenarioMatrix.eorAction}) — ${ocIntelligence.sessionFlow.summary}`}
               >
-                <span>{ocIntelligence.sessionFlow.flowBias}</span>
-                <span className="text-zinc-400">· {ocIntelligence.sessionFlow.oiProfile.replace(/_/g, " ")}</span>
+                <span>{ocIntelligence.scenarioMatrix.code}</span>
+                <span className="text-zinc-400">· {ocIntelligence.sessionFlow.flowBias}</span>
               </span>
             )}
 
