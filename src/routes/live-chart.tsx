@@ -41,7 +41,18 @@ import {
 import { ChartDrawingToolbar } from "@/components/chart/ChartDrawingToolbar";
 import { ChartHeaderHud } from "@/components/chart/ChartHeaderHud";
 import { IndicatorsDropdown, type ChartIndicatorItem } from "@/components/chart/IndicatorsDropdown";
+import { SignalCoPilotPanel } from "@/components/chart/SignalCoPilotPanel";
 import { SymbolSearchModal } from "@/components/chart/SymbolSearchModal";
+import {
+  advanceSignalLifecycle,
+  clampMaxSlPts,
+  DEFAULT_AGENT_SL_PTS,
+  evaluateLiveSignalSetup,
+  loadSignalJournal,
+  persistSignalJournal,
+  type LiveSignalRecord,
+  type SignalEvaluationOutcome,
+} from "@/lib/analytics/liveSignalAgent";
 import {
   type DrawingToolType,
   type ChartDrawing,
@@ -331,9 +342,26 @@ function LiveChartSelection({
 
   // Right Sidebar State (Permanently docked on desktop)
   const [isRightSidebarOpen, setIsRightSidebarOpen] = useState(true);
-  const [rightSidebarTab, setRightSidebarTab] = useState<"watchlist" | "alerts">("watchlist");
+  const [rightSidebarTab, setRightSidebarTab] = useState<"watchlist" | "alerts" | "copilot">("watchlist");
   const [watchlistCategory, setWatchlistCategory] = useState<string>("ALL");
   const [watchlistSearch, setWatchlistSearch] = useState<string>("");
+
+  // LiveChart AI Signal Co-Pilot State (Research & Signal Journaling Only)
+  const [isCopilotActive, setIsCopilotActive] = useState(false);
+  const [copilotMaxSlPts, setCopilotMaxSlPts] = useState<number>(DEFAULT_AGENT_SL_PTS);
+  const [signalJournal, setSignalJournal] = useState<LiveSignalRecord[]>([]);
+  const [journalLoaded, setJournalLoaded] = useState(false);
+  const [lastCopilotOutcome, setLastCopilotOutcome] = useState<SignalEvaluationOutcome | null>(null);
+  const [copilotToast, setCopilotToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSignalJournal(loadSignalJournal());
+    setJournalLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (journalLoaded) persistSignalJournal(signalJournal);
+  }, [signalJournal, journalLoaded]);
 
   // Live Crypto Tickers (Binance/CoinDCX with server caching)
   const { data: cryptoTickers } = useQuery({
@@ -744,7 +772,7 @@ function LiveChartSelection({
 
   // Option Chain Intelligence Matrix calculation for chart overlay
   const ocIntelligence = useMemo(() => {
-    if (!showOcMatrix || isReplayActive || !ltpData) return null;
+    if ((!showOcMatrix && !isCopilotActive) || isReplayActive || !ltpData) return null;
     return computeOptionChainIntelligence({
       underlying: ltpUnderlying,
       spotPrice: currentLtp ?? ltpData.spotPrice,
@@ -754,7 +782,73 @@ function LiveChartSelection({
       reversalLevels: ltpData.reversalLevels,
       static0920Snapshot: ltpData.static0920Snapshot,
     });
-  }, [showOcMatrix, isReplayActive, ltpData, ltpUnderlying, currentLtp]);
+  }, [showOcMatrix, isCopilotActive, isReplayActive, ltpData, ltpUnderlying, currentLtp]);
+
+  // AI Signal Co-Pilot evaluation & lifecycle loop
+  useEffect(() => {
+    if (!isCopilotActive || isReplayActive || currentLtp == null || lightweightCandles.length < 30) return;
+    const latestBar = lightweightCandles[lightweightCandles.length - 1];
+    const nowMs = Date.now();
+
+    setSignalJournal((prev) => {
+      let changed = false;
+      const updated = prev.map((sig) => {
+        if (
+          sig.symbol !== symbol ||
+          sig.status === "SL_HIT" ||
+          sig.status === "TP3_HIT" ||
+          sig.status === "EOD_CLOSED"
+        ) {
+          return sig;
+        }
+        const next = advanceSignalLifecycle(sig, {
+          high: Math.max(latestBar.high, currentLtp),
+          low: Math.min(latestBar.low, currentLtp),
+          close: currentLtp,
+          timestampMs: nowMs,
+        });
+        if (next !== sig) changed = true;
+        return next;
+      });
+
+      const hasOpenForSymbol = updated.some(
+        (s) =>
+          s.symbol === symbol &&
+          (s.status === "ACTIVE" || s.status === "TP1_HIT" || s.status === "TP2_HIT"),
+      );
+      if (hasOpenForSymbol) {
+        return changed ? updated : prev;
+      }
+
+      const outcome = evaluateLiveSignalSetup({
+        symbol,
+        candles: lightweightCandles,
+        spotPrice: currentLtp,
+        timestampMs: nowMs,
+        ovm9ScenarioId: ocIntelligence?.scenarioMatrix.scenarioId ?? 1,
+        ovm9Code: ocIntelligence?.scenarioMatrix.code ?? "OVM-9 #1",
+        oneSidedGating: ocIntelligence?.rsbExecution.oneSidedGating ?? "NONE",
+        eosLevel: ocIntelligence?.pazSup.reversalPrice ?? null,
+        eorLevel: ocIntelligence?.pazRes.reversalPrice ?? null,
+        maxSlPts: copilotMaxSlPts,
+      });
+      setLastCopilotOutcome(outcome);
+
+      if (outcome.accepted && !updated.some((s) => s.signalId === outcome.signal.signalId)) {
+        setCopilotToast(
+          `${outcome.signal.symbol} ${outcome.signal.direction} @ ${outcome.signal.entryPrice} (SL ${outcome.signal.slPoints}p)`,
+        );
+        return [outcome.signal, ...updated];
+      }
+      return changed ? updated : prev;
+    });
+  }, [isCopilotActive, isReplayActive, currentLtp, lightweightCandles, symbol, ocIntelligence, copilotMaxSlPts]);
+
+  useEffect(() => {
+    if (!copilotToast) return;
+    const t = setTimeout(() => setCopilotToast(null), 6000);
+    return () => clearTimeout(t);
+  }, [copilotToast]);
 
   const ocMatrixLevels = useMemo(() => {
     if (!showOcMatrix || !ocIntelligence) return [];
@@ -1433,6 +1527,24 @@ function LiveChartSelection({
               <span className="hidden sm:inline">+ Alert</span>
             </button>
 
+            {/* AI Signal Co-Pilot Drawer Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                setIsRightSidebarOpen(true);
+                setRightSidebarTab("copilot");
+              }}
+              className={`px-2 py-1 rounded-md text-xs font-mono font-medium border transition-all flex items-center gap-1 cursor-pointer ${
+                isCopilotActive
+                  ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                  : "border-white/10 bg-[#11161f] hover:border-amber-500/40 text-zinc-300"
+              }`}
+              title="Open AI Signal Co-Pilot & Daily P&L Journal"
+            >
+              <span className={`w-1.5 h-1.5 rounded-full ${isCopilotActive ? "bg-emerald-400 animate-pulse" : "bg-zinc-500"}`} />
+              <span className="hidden sm:inline">Co-Pilot</span>
+            </button>
+
             <div className="w-[1px] h-4 bg-white/10 hidden sm:block" />
 
             {/* TradingView-Style Grouped Indicators Dropdown */}
@@ -1750,6 +1862,17 @@ function LiveChartSelection({
                     {priceAlerts.length}
                   </span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setRightSidebarTab("copilot")}
+                  className={`px-2.5 py-1 rounded text-xs font-mono font-bold transition-all cursor-pointer flex items-center gap-1 ${
+                    rightSidebarTab === "copilot"
+                      ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  <span>Co-Pilot</span>
+                </button>
               </div>
               <div className="flex items-center gap-1.5">
                 <div className="text-[10px] font-mono text-zinc-500 uppercase tracking-wider font-semibold hidden xl:block">
@@ -1767,7 +1890,19 @@ function LiveChartSelection({
             </div>
 
               {/* Tab Content */}
-              {rightSidebarTab === "watchlist" ? (
+              {rightSidebarTab === "copilot" ? (
+                <SignalCoPilotPanel
+                  symbol={symbol}
+                  currencySymbol={currencySymbol}
+                  isActive={isCopilotActive}
+                  onToggleActive={() => setIsCopilotActive((v) => !v)}
+                  maxSlPts={copilotMaxSlPts}
+                  onChangeMaxSlPts={(pts) => setCopilotMaxSlPts(clampMaxSlPts(pts))}
+                  lastOutcome={lastCopilotOutcome}
+                  signals={signalJournal}
+                  onClearJournal={() => setSignalJournal([])}
+                />
+              ) : rightSidebarTab === "watchlist" ? (
                 <div className="flex-1 flex flex-col min-h-0">
                   {/* Category Filter Pills */}
                   <div className="p-2 border-b border-white/5 flex items-center gap-1 overflow-x-auto text-[11px] font-mono scrollbar-none">
@@ -1932,6 +2067,14 @@ function LiveChartSelection({
           </div>
 
         {/* Institutional Bottom Control Bar & Status Footer */}
+        {copilotToast && (
+          <div
+            role="status"
+            className="fixed top-16 right-6 z-50 px-3 py-2 rounded-lg bg-[#11161f] border border-emerald-500/45 text-emerald-300 text-xs font-mono shadow-2xl"
+          >
+            ⚡ Signal Triggered: {copilotToast}
+          </div>
+        )}
         <footer className="shrink-0 min-w-0 max-w-full flex flex-wrap items-center justify-between gap-2 px-3 py-1 overflow-x-auto border-t border-white/10 text-xs bg-zinc-950/90 backdrop-blur-md z-30">
           {/* Left: Range Presets + Go-To Date */}
           <div className="flex items-center gap-2">

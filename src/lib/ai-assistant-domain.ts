@@ -248,6 +248,28 @@ const DOMAIN_RULES: readonly DomainRule[] = [
     ].join("\n"),
   },
   {
+    id: "signal-copilot",
+    patterns: [
+      /\bsignal\s*co[-\s]*pilot\b/i,
+      /\bactive\s*signals?\b/i,
+      /\b(?:15|20|25)\s*(?:pt|point)s?\s*(?:max\s*)?sl\b/i,
+      /\bsignal\s*journal\b/i,
+      /\bdaily\s*(?:p&l|pnl|profit\s*and\s*loss)\b/i,
+    ],
+    en: [
+      "**EagleBABA LiveChart AI Signal Co-Pilot & Trade Journal (Research Only):**",
+      "• **Confluence & OVM-9 Gating:** Evaluates `OVM-9` (`#1`–`#7` eligible; `#8` Dual-Side Trap & `#9` Diverging Expansion suppressed), `EOS`/`EOR` sweep + displacement, `EMA 10/30`, and `VWAP`/`CPR` bias.",
+      "• **Strict `15–25` Pt Max SL Cap:** Structural invalidation SL is capped at `15–25` spot points (default `20` pts). Setups exceeding the cap are rejected as `REJECTED_WIDE_SL`.",
+      "• **Targets & Trail:** Computes `TP1 (1.5R)`, `TP2 (2.5R)`, `TP3 (4.0R)` and moves SL to breakeven once `TP1` hits. All signals are logged in the Co-Pilot Journal with daily P&L and post-mortem insights (no live broker orders).",
+    ].join("\n"),
+    hi: [
+      "**EagleBABA LiveChart AI Signal Co-Pilot और Trade Journal (केवल रिसर्च के लिए):**",
+      "• **कन्फ्लुएंस और OVM-9 गेटिंग:** `OVM-9` (`#1`–`#7` मान्य; `#8` Dual-Side Trap व `#9` Diverging Expansion स्वतः रोके जाते हैं), `EOS`/`EOR` स्वीप, `EMA 10/30` और `VWAP`/`CPR` का मूल्यांकन करता है।",
+      "• **`15–25` पॉइंट Max SL नियम:** स्टॉप-लॉस `15–25` स्पॉट पॉइंट्स (डिफ़ॉल्ट `20`) तक सीमित है; इससे बड़ा SL होने पर सेटअप `REJECTED_WIDE_SL` के रूप में अस्वीकार हो जाता है।",
+      "• **टारगेट व जर्नल:** `TP1 (1.5R)` हिट होने पर SL ब्रेकईवन पर आ जाता है, और सभी सिग्नल दैनिक P&L व पोस्ट-मॉर्टम विश्लेषण के साथ जर्नल में सेव होते हैं।",
+    ].join("\n"),
+  },
+  {
     id: "fractal-liquidity-pullback",
     patterns: [
       /\bfractal\s*liquidity\b/i,
