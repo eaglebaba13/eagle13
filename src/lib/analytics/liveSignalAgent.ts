@@ -38,6 +38,8 @@ export type AgentCandle = {
   readonly volume?: number | null;
 };
 
+export type CoPilotMode = "ICT" | "LTP";
+
 export type SignalDirection = "BUY_CE" | "BUY_PE";
 
 export type SignalStatus =
@@ -50,12 +52,14 @@ export type SignalStatus =
 
 export type SignalRejectionReason =
   | "GATED_OVM9_TRAP"
+  | "SIDEWAYS_CHOP"
   | "REJECTED_WIDE_SL"
   | "NO_CONFLUENCE"
   | "DIRECTION_GATED"
   | "POST_CUTOFF";
 
 export interface LiveSignalEvaluationInput {
+  readonly coPilotMode?: CoPilotMode;
   readonly symbol: string;
   readonly candles: readonly AgentCandle[];
   readonly spotPrice: number;
@@ -74,6 +78,7 @@ export interface LiveSignalEvaluationInput {
 
 export interface LiveSignalRecord {
   readonly signalId: string;
+  readonly coPilotMode?: CoPilotMode;
   readonly dateIst: string;
   readonly timeIst: string;
   readonly timestampMs: number;
@@ -155,6 +160,7 @@ export function formatIstDateTime(ms: number): { dateIst: string; timeIst: strin
  * EMA 10/30 alignment, VWAP/CPR bias, and strict 15-25 pt max SL cap.
  */
 export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): SignalEvaluationOutcome {
+  const coPilotMode: CoPilotMode = input.coPilotMode ?? "LTP";
   const maxSlPts = clampMaxSlPts(input.maxSlPts ?? DEFAULT_AGENT_SL_PTS);
   const { dateIst, timeIst, minutesIst } = formatIstDateTime(input.timestampMs);
 
@@ -172,22 +178,47 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
   let candidateSlPts: number | null = null;
   let recentSwingLow = 0;
   let recentSwingHigh = 0;
+  let isSidewaysChop = false;
+  let recentRangePts = 0;
+  let ictEquilibriumMet = true;
 
   if (hasBars && ema10 != null && ema30 != null) {
     const last = input.candles[input.candles.length - 1];
     const prev = input.candles[input.candles.length - 2];
     const recentLookback = input.candles.slice(-6, -1);
+    const recent6 = input.candles.slice(-6);
+    recentRangePts = Number(
+      (Math.max(...recent6.map((c) => c.high)) - Math.min(...recent6.map((c) => c.low))).toFixed(1),
+    );
+    const minRangeThreshold = Math.max(8, input.spotPrice * 0.00035);
+    const minBodyThreshold = Math.max(2.5, input.spotPrice * 0.0001);
+    isSidewaysChop =
+      recentRangePts < minRangeThreshold || Math.abs(last.close - last.open) < minBodyThreshold;
+
     const priorSwingLow = Math.min(...recentLookback.map((c) => c.low));
     const priorSwingHigh = Math.max(...recentLookback.map((c) => c.high));
     recentSwingLow = Math.min(priorSwingLow, last.low);
     recentSwingHigh = Math.max(priorSwingHigh, last.high);
 
+    const eqWindow = input.candles.slice(-24);
+    const eqHigh = Math.max(...eqWindow.map((c) => c.high));
+    const eqLow = Math.min(...eqWindow.map((c) => c.low));
+    const eqMid = (eqHigh + eqLow) / 2;
+    const eqTolerance = (eqHigh - eqLow) * 0.25;
+    const inDiscount = input.spotPrice <= eqMid + eqTolerance;
+    const inPremium = input.spotPrice >= eqMid - eqTolerance;
+    ictEquilibriumMet = ema10 >= ema30 ? inDiscount : inPremium;
+
     const sweepTolerance = Math.max(5, Number((input.spotPrice * 0.0004).toFixed(2)));
 
     if (last.close > last.open && last.close > prev.high) {
       const sweptEos =
-        input.eosLevel != null && last.low <= input.eosLevel + 5 && last.close > input.eosLevel;
+        coPilotMode === "LTP" &&
+        input.eosLevel != null &&
+        last.low <= input.eosLevel + 5 &&
+        last.close > input.eosLevel;
       const sweptWtt =
+        coPilotMode === "LTP" &&
         input.wttSupportLevel != null &&
         last.low <= input.wttSupportLevel + sweepTolerance &&
         last.close > input.wttSupportLevel;
@@ -212,8 +243,12 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
 
     if (last.close < last.open && last.close < prev.low) {
       const sweptEor =
-        input.eorLevel != null && last.high >= input.eorLevel - 5 && last.close < input.eorLevel;
+        coPilotMode === "LTP" &&
+        input.eorLevel != null &&
+        last.high >= input.eorLevel - 5 &&
+        last.close < input.eorLevel;
       const sweptWtb =
+        coPilotMode === "LTP" &&
         input.wtbResistanceLevel != null &&
         last.high >= input.wtbResistanceLevel - sweepTolerance &&
         last.close < input.wtbResistanceLevel;
@@ -238,11 +273,13 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
 
     bullBias =
       ema10 > ema30 &&
+      (coPilotMode === "ICT" ? inDiscount : true) &&
       (input.vwap == null || input.spotPrice >= input.vwap) &&
       (input.cprPivot == null || input.spotPrice >= input.cprPivot);
 
     bearBias =
       ema10 < ema30 &&
+      (coPilotMode === "ICT" ? inPremium : true) &&
       (input.vwap == null || input.spotPrice <= input.vwap) &&
       (input.cprPivot == null || input.spotPrice <= input.cprPivot);
 
@@ -250,7 +287,8 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
     candidateSlPts = Number(Math.abs(input.spotPrice - candidateSlPrice).toFixed(1));
   }
 
-  const isOvm9Blocked = input.ovm9ScenarioId === 8 || input.ovm9ScenarioId === 9;
+  const isOvm9Blocked =
+    coPilotMode === "LTP" && (input.ovm9ScenarioId === 8 || input.ovm9ScenarioId === 9);
   const emaAligned = ema10 != null && ema30 != null && ema10 !== ema30;
   const vwapCprAligned =
     ema10 != null &&
@@ -265,12 +303,27 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
   const slWithinCap = candidateSlPts != null && candidateSlPts <= maxSlPts;
 
   const confluenceChecklist: ConfluenceCheckItem[] = [
-    {
-      id: "ovm9_gate",
-      label: "OVM-9 Regime Gate",
-      status: isOvm9Blocked ? "BLOCKED" : "MET",
-      detail: isOvm9Blocked ? `${input.ovm9Code} trap/whip gated` : `${input.ovm9Code} eligible`,
-    },
+    coPilotMode === "ICT"
+      ? {
+          id: "ovm9_gate",
+          label: "ICT Equilibrium & Chop",
+          status: isSidewaysChop ? "BLOCKED" : ictEquilibriumMet ? "MET" : "PENDING",
+          detail: isSidewaysChop
+            ? `Compressed chop (${recentRangePts}p range)`
+            : ictEquilibriumMet
+              ? "Discount/Premium aligned"
+              : "Extended past equilibrium",
+        }
+      : {
+          id: "ovm9_gate",
+          label: "OVM-9 Regime Gate",
+          status: isOvm9Blocked || isSidewaysChop ? "BLOCKED" : "MET",
+          detail: isOvm9Blocked
+            ? `${input.ovm9Code} trap/whip gated`
+            : isSidewaysChop
+              ? `Sideways chop (${recentRangePts}p range)`
+              : `${input.ovm9Code} eligible`,
+        },
     {
       id: "ema_alignment",
       label: "EMA 10 / EMA 30",
@@ -294,7 +347,9 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
         ? `Bullish ${bullSweepZone} sweep & displacement`
         : bearSweepZone
           ? `Bearish ${bearSweepZone} sweep & displacement`
-          : "Awaiting EOS/EOR or intraday swing sweep",
+          : coPilotMode === "ICT"
+            ? "Awaiting liquidity sweep + displacement"
+            : "Awaiting EOS/EOR or intraday swing sweep",
     },
     {
       id: "max_sl_cap",
@@ -309,12 +364,22 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
     },
   ];
 
-  // 1. OVM-9 #8 (Dual-Side Trap) and #9 (Diverging Expansion) always suppressed
+  // 1. OVM-9 #8 (Dual-Side Trap) and #9 (Diverging Expansion) suppressed in LTP mode
   if (isOvm9Blocked) {
     return {
       accepted: false,
       reason: "GATED_OVM9_TRAP",
       detail: `${input.ovm9Code} active — two-sided trap/expansion gated.`,
+      confluenceChecklist,
+    };
+  }
+
+  // 2. Sideways / low-range compression gate (avoids options SL whipsaw)
+  if (isSidewaysChop) {
+    return {
+      accepted: false,
+      reason: "SIDEWAYS_CHOP",
+      detail: `Low-range sideways compression (${recentRangePts} pts) — gated to avoid options whipsaw.`,
       confluenceChecklist,
     };
   }
@@ -417,7 +482,8 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
     ema30,
     confluenceChecklist,
     signal: {
-      signalId: `sig-${input.symbol}-${dateIst}-${timeIst.replace(/:/g, "")}`,
+      signalId: `sig-${coPilotMode}-${input.symbol}-${dateIst}-${timeIst.replace(/:/g, "")}`,
+      coPilotMode,
       dateIst,
       timeIst,
       timestampMs: input.timestampMs,
@@ -566,8 +632,13 @@ export interface SignalJournalSummary {
 export function summarizeSignalJournal(
   signals: readonly LiveSignalRecord[],
   dateFilter?: string,
+  modeFilter: CoPilotMode | "ALL" = "ALL",
 ): SignalJournalSummary {
-  const filtered = dateFilter ? signals.filter((s) => s.dateIst === dateFilter) : [...signals];
+  const filtered = signals.filter((s) => {
+    if (dateFilter && s.dateIst !== dateFilter) return false;
+    if (modeFilter !== "ALL" && (s.coPilotMode ?? "LTP") !== modeFilter) return false;
+    return true;
+  });
   if (filtered.length === 0) {
     return {
       totalTrades: 0,
@@ -662,6 +733,7 @@ export function summarizeSignalJournal(
 export function exportSignalJournalCsv(signals: readonly LiveSignalRecord[]): string {
   const header = [
     "Signal ID",
+    "Mode",
     "Date IST",
     "Time IST",
     "Symbol",
@@ -684,6 +756,7 @@ export function exportSignalJournalCsv(signals: readonly LiveSignalRecord[]): st
   ];
   const rows = signals.map((s) => [
     s.signalId,
+    s.coPilotMode ?? "LTP",
     s.dateIst,
     s.timeIst,
     s.symbol,

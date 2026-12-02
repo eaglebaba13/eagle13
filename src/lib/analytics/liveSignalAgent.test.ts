@@ -318,4 +318,76 @@ describe("liveSignalAgent", () => {
     expect(swingRes.accepted).toBe(true);
     expect(swingRes.confluenceChecklist.find((c) => c.id === "sweep_displacement")?.detail).toContain("Swing Low");
   });
+
+  it("supports Co-Pilot for ICT vs LTP modes, gates sideways compression, and filters journal by mode", () => {
+    const ts = Date.parse("2026-12-02T10:30:00+05:30");
+
+    // 1. ICT mode: pulls back into discount/equilibrium (< mid + tol) after higher swing high, sweeps swing low
+    const ictCandles = makeUptrendCandles(32, 24020, 24094, 24110);
+    // Inject a higher high earlier in the 24-bar window so 24110 sits in Discount/Equilibrium
+    ictCandles[15] = { ...ictCandles[15], high: 24220 };
+    const ictRes = evaluateLiveSignalSetup({
+      coPilotMode: "ICT",
+      symbol: "NIFTY",
+      candles: ictCandles,
+      spotPrice: 24110,
+      timestampMs: ts,
+      ovm9ScenarioId: 8, // ICT mode uses structure/equilibrium rather than OVM-9
+      ovm9Code: "OVM-9 #8",
+      vwap: 24050,
+      maxSlPts: 20,
+    });
+    expect(ictRes.accepted).toBe(true);
+    expect(ictRes.confluenceChecklist[0].label).toBe("ICT Equilibrium & Chop");
+    if (ictRes.accepted) {
+      expect(ictRes.signal.coPilotMode).toBe("ICT");
+      expect(ictRes.signal.slPoints).toBeLessThanOrEqual(20);
+    }
+
+    // 2. Sideways compression gating (narrow 6-bar range < 8.4 pts on NIFTY)
+    const start = Date.parse("2026-12-02T09:15:00+05:30");
+    const chopCandles: AgentCandle[] = Array.from({ length: 32 }, (_, i) => ({
+      time: start + i * 60_000,
+      open: 24100,
+      high: 24102,
+      low: 24099,
+      close: 24101,
+      volume: 500,
+    }));
+    const chopLtp = evaluateLiveSignalSetup({
+      coPilotMode: "LTP",
+      symbol: "NIFTY",
+      candles: chopCandles,
+      spotPrice: 24101,
+      timestampMs: ts,
+      ovm9ScenarioId: 1,
+      ovm9Code: "OVM-9 #1",
+      maxSlPts: 20,
+    });
+    expect(chopLtp.accepted).toBe(false);
+    if (!chopLtp.accepted) expect(chopLtp.reason).toBe("SIDEWAYS_CHOP");
+
+    const chopIct = evaluateLiveSignalSetup({
+      coPilotMode: "ICT",
+      symbol: "NIFTY",
+      candles: chopCandles,
+      spotPrice: 24101,
+      timestampMs: ts,
+      ovm9ScenarioId: 1,
+      ovm9Code: "OVM-9 #1",
+      maxSlPts: 20,
+    });
+    expect(chopIct.accepted).toBe(false);
+    if (!chopIct.accepted) expect(chopIct.reason).toBe("SIDEWAYS_CHOP");
+
+    // 3. Journal mode filtering (ICT vs LTP vs ALL)
+    if (ictRes.accepted) {
+      const ictSig: LiveSignalRecord = { ...ictRes.signal, signalId: "ict-1", pnlPoints: 30, estimatedPnlInr: 750 };
+      const ltpSig: LiveSignalRecord = { ...ictRes.signal, signalId: "ltp-1", coPilotMode: "LTP", pnlPoints: -15, estimatedPnlInr: -375 };
+      expect(summarizeSignalJournal([ictSig, ltpSig], undefined, "ALL").netPoints).toBe(15);
+      expect(summarizeSignalJournal([ictSig, ltpSig], undefined, "ICT").netPoints).toBe(30);
+      expect(summarizeSignalJournal([ictSig, ltpSig], undefined, "LTP").netPoints).toBe(-15);
+      expect(exportSignalJournalCsv([ictSig])).toContain("ICT");
+    }
+  });
 });

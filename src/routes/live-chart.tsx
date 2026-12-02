@@ -50,6 +50,7 @@ import {
   evaluateLiveSignalSetup,
   loadSignalJournal,
   persistSignalJournal,
+  type CoPilotMode,
   type LiveSignalRecord,
   type SignalEvaluationOutcome,
 } from "@/lib/analytics/liveSignalAgent";
@@ -347,6 +348,7 @@ function LiveChartSelection({
   const [watchlistSearch, setWatchlistSearch] = useState<string>("");
 
   // LiveChart AI Signal Co-Pilot State (Research & Signal Journaling Only)
+  const [coPilotMode, setCoPilotMode] = useState<CoPilotMode>("LTP");
   const [isCopilotActive, setIsCopilotActive] = useState(false);
   const [copilotMaxSlPts, setCopilotMaxSlPts] = useState<number>(DEFAULT_AGENT_SL_PTS);
   const [signalJournal, setSignalJournal] = useState<LiveSignalRecord[]>([]);
@@ -821,6 +823,7 @@ function LiveChartSelection({
       }
 
       const outcome = evaluateLiveSignalSetup({
+        coPilotMode,
         symbol,
         candles: lightweightCandles,
         spotPrice: currentLtp,
@@ -844,7 +847,7 @@ function LiveChartSelection({
       }
       return changed ? updated : prev;
     });
-  }, [isCopilotActive, isReplayActive, currentLtp, lightweightCandles, symbol, ocIntelligence, copilotMaxSlPts]);
+  }, [isCopilotActive, coPilotMode, isReplayActive, currentLtp, lightweightCandles, symbol, ocIntelligence, copilotMaxSlPts]);
 
   useEffect(() => {
     if (!copilotToast) return;
@@ -1896,6 +1899,8 @@ function LiveChartSelection({
                 <SignalCoPilotPanel
                   symbol={symbol}
                   currencySymbol={currencySymbol}
+                  coPilotMode={coPilotMode}
+                  onChangeCoPilotMode={setCoPilotMode}
                   isActive={isCopilotActive}
                   onToggleActive={() => setIsCopilotActive((v) => !v)}
                   maxSlPts={copilotMaxSlPts}

@@ -5,6 +5,7 @@ import {
   MAX_AGENT_SL_PTS,
   MIN_AGENT_SL_PTS,
   summarizeSignalJournal,
+  type CoPilotMode,
   type LiveSignalRecord,
   type SignalEvaluationOutcome,
   type SignalStatus,
@@ -14,6 +15,8 @@ import { downloadBlob } from "@/lib/download";
 export interface SignalCoPilotPanelProps {
   readonly symbol: string;
   readonly currencySymbol: string;
+  readonly coPilotMode: CoPilotMode;
+  readonly onChangeCoPilotMode: (mode: CoPilotMode) => void;
   readonly isActive: boolean;
   readonly onToggleActive: () => void;
   readonly maxSlPts: number;
@@ -35,6 +38,8 @@ const STATUS_BADGE: Record<SignalStatus, string> = {
 export function SignalCoPilotPanel({
   symbol,
   currencySymbol,
+  coPilotMode,
+  onChangeCoPilotMode,
   isActive,
   onToggleActive,
   maxSlPts,
@@ -44,6 +49,7 @@ export function SignalCoPilotPanel({
   onClearJournal,
 }: SignalCoPilotPanelProps) {
   const [dateFilter, setDateFilter] = useState<string>("");
+  const [modeFilter, setModeFilter] = useState<CoPilotMode | "ALL">("ALL");
 
   const availableDates = useMemo(
     () => [...new Set(signals.map((s) => s.dateIst))].sort((a, b) => b.localeCompare(a)),
@@ -51,13 +57,18 @@ export function SignalCoPilotPanel({
   );
 
   const visibleSignals = useMemo(
-    () => (dateFilter ? signals.filter((s) => s.dateIst === dateFilter) : signals),
-    [signals, dateFilter],
+    () =>
+      signals.filter((s) => {
+        if (dateFilter && s.dateIst !== dateFilter) return false;
+        if (modeFilter !== "ALL" && (s.coPilotMode ?? "LTP") !== modeFilter) return false;
+        return true;
+      }),
+    [signals, dateFilter, modeFilter],
   );
 
   const summary = useMemo(
-    () => summarizeSignalJournal(signals, dateFilter || undefined),
-    [signals, dateFilter],
+    () => summarizeSignalJournal(signals, dateFilter || undefined, modeFilter),
+    [signals, dateFilter, modeFilter],
   );
 
   const activeSignal = useMemo(
@@ -101,6 +112,34 @@ export function SignalCoPilotPanel({
           >
             {isActive ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
             <span>{isActive ? "Active" : "Paused"}</span>
+          </button>
+        </div>
+
+        {/* Mode Switcher: Co-Pilot for ICT vs Co-Pilot for LTP */}
+        <div className="grid grid-cols-2 gap-1 p-0.5 rounded-md bg-[#090c10] border border-white/10">
+          <button
+            type="button"
+            onClick={() => onChangeCoPilotMode("ICT")}
+            className={`px-2 py-1 rounded text-[10px] font-bold transition-all cursor-pointer ${
+              coPilotMode === "ICT"
+                ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                : "text-zinc-400 hover:text-zinc-200 border border-transparent"
+            }`}
+            title="Fractal Liquidity & Pullback (Discount/Premium Equilibrium + Sweep)"
+          >
+            Co-Pilot for ICT
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeCoPilotMode("LTP")}
+            className={`px-2 py-1 rounded text-[10px] font-bold transition-all cursor-pointer ${
+              coPilotMode === "LTP"
+                ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
+                : "text-zinc-400 hover:text-zinc-200 border border-transparent"
+            }`}
+            title="Option Chain OVM-9 (#1-#7) & EOS/EOR/WTT/WTB Sweep"
+          >
+            Co-Pilot for LTP
           </button>
         </div>
 
@@ -176,9 +215,12 @@ export function SignalCoPilotPanel({
       {/* Active Signal Card */}
       {activeSignal && (
         <div className="p-2.5 rounded-lg bg-[#141b26] border border-cyan-500/35 space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="font-bold text-zinc-100">
-              {activeSignal.symbol} · {activeSignal.direction}
+          <div className="flex items-center justify-between gap-1">
+            <span className="font-bold text-zinc-100 flex items-center gap-1.5">
+              <span>{activeSignal.symbol} · {activeSignal.direction}</span>
+              <span className="px-1 py-0.2 rounded text-[9px] bg-white/10 text-zinc-300 border border-white/10">
+                {activeSignal.coPilotMode ?? "LTP"}
+              </span>
             </span>
             <span className={`px-1.5 py-0.5 rounded text-[10px] border font-bold ${STATUS_BADGE[activeSignal.status]}`}>
               {activeSignal.status}
@@ -248,12 +290,22 @@ export function SignalCoPilotPanel({
       </div>
 
       {/* Journal Filter & Export */}
-      <div className="flex items-center justify-between gap-1.5">
+      <div className="flex items-center justify-between gap-1">
+        <select
+          aria-label="Filter journal by mode"
+          value={modeFilter}
+          onChange={(e) => setModeFilter(e.target.value as CoPilotMode | "ALL")}
+          className="bg-[#11161f] border border-white/10 rounded px-1.5 py-1 text-[10px] text-amber-300 font-bold"
+        >
+          <option value="ALL">All</option>
+          <option value="ICT">ICT</option>
+          <option value="LTP">LTP</option>
+        </select>
         <select
           aria-label="Filter journal by date"
           value={dateFilter}
           onChange={(e) => setDateFilter(e.target.value)}
-          className="flex-1 bg-[#11161f] border border-white/10 rounded px-2 py-1 text-[11px] text-zinc-200"
+          className="flex-1 min-w-0 bg-[#11161f] border border-white/10 rounded px-2 py-1 text-[11px] text-zinc-200"
         >
           <option value="">All Dates ({signals.length})</option>
           {availableDates.map((d) => (
@@ -296,8 +348,11 @@ export function SignalCoPilotPanel({
               className="p-2 rounded-lg bg-[#11161f] border border-white/10 space-y-1 tabular-nums"
             >
               <div className="flex items-center justify-between gap-1">
-                <span className="font-bold text-zinc-200">
-                  {sig.symbol} · {sig.direction}
+                <span className="font-bold text-zinc-200 flex items-center gap-1.5">
+                  <span>{sig.symbol} · {sig.direction}</span>
+                  <span className="px-1 py-0.2 rounded text-[9px] bg-white/10 text-zinc-300 border border-white/10">
+                    {sig.coPilotMode ?? "LTP"}
+                  </span>
                 </span>
                 <span className={`px-1.5 py-0.5 rounded text-[9px] border font-bold ${STATUS_BADGE[sig.status]}`}>
                   {sig.status}
