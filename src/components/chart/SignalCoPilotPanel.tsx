@@ -138,6 +138,39 @@ export function SignalCoPilotPanel({
             </span>
           </div>
         )}
+
+        {/* Live Confluence Readiness Checklist */}
+        {lastOutcome?.confluenceChecklist && (
+          <div className="pt-1.5 border-t border-white/5 space-y-1">
+            <div className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">
+              Confluence Readiness
+            </div>
+            <div className="space-y-1">
+              {lastOutcome.confluenceChecklist.map((item) => (
+                <div
+                  key={item.id}
+                  className="px-2 py-1 rounded bg-[#141b26] border border-white/5 flex items-center justify-between gap-2 text-[10px] tabular-nums"
+                >
+                  <div className="min-w-0">
+                    <div className="text-zinc-200 font-semibold truncate">{item.label}</div>
+                    <div className="text-zinc-500 truncate">{item.detail}</div>
+                  </div>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold border shrink-0 ${
+                      item.status === "MET"
+                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                        : item.status === "BLOCKED"
+                          ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
+                          : "bg-amber-500/15 text-amber-300 border-amber-500/35"
+                    }`}
+                  >
+                    {item.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Active Signal Card */}

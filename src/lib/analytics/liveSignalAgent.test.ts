@@ -219,4 +219,58 @@ describe("liveSignalAgent", () => {
     expect(csv).toContain("s1");
     expect(csv).toContain("s2");
   });
+
+  it("exposes structured confluenceChecklist with MET, PENDING, and BLOCKED statuses", () => {
+    const ts = Date.parse("2026-12-02T10:30:00+05:30");
+
+    // 1. GATED_OVM9_TRAP -> ovm9_gate is BLOCKED
+    const trapCandles = makeUptrendCandles(32, 24020, 24094, 24110);
+    const trapRes = evaluateLiveSignalSetup({
+      symbol: "NIFTY",
+      candles: trapCandles,
+      spotPrice: 24110,
+      timestampMs: ts,
+      ovm9ScenarioId: 8,
+      ovm9Code: "OVM-9 #8",
+      vwap: 24050,
+    });
+    expect(trapRes.accepted).toBe(false);
+    expect(trapRes.confluenceChecklist).toHaveLength(5);
+    expect(trapRes.confluenceChecklist.find((c) => c.id === "ovm9_gate")?.status).toBe("BLOCKED");
+
+    // 2. NO_CONFLUENCE (spot below VWAP) -> vwap_cpr is PENDING
+    const pendingRes = evaluateLiveSignalSetup({
+      symbol: "NIFTY",
+      candles: trapCandles,
+      spotPrice: 24110,
+      timestampMs: ts,
+      ovm9ScenarioId: 1,
+      ovm9Code: "OVM-9 #1",
+      eosLevel: 24096,
+      vwap: 24200, // spot below VWAP while EMA10 > EMA30
+      maxSlPts: 20,
+    });
+    expect(pendingRes.accepted).toBe(false);
+    expect(pendingRes.confluenceChecklist.find((c) => c.id === "ovm9_gate")?.status).toBe("MET");
+    expect(pendingRes.confluenceChecklist.find((c) => c.id === "ema_alignment")?.status).toBe("MET");
+    expect(pendingRes.confluenceChecklist.find((c) => c.id === "vwap_cpr")?.status).toBe("PENDING");
+    expect(pendingRes.confluenceChecklist.find((c) => c.id === "sweep_displacement")?.status).toBe("MET");
+    expect(pendingRes.confluenceChecklist.find((c) => c.id === "max_sl_cap")?.status).toBe("MET");
+
+    // 3. REJECTED_WIDE_SL -> max_sl_cap is BLOCKED
+    const wideCandles = makeUptrendCandles(32, 24000, 24060, 24110);
+    const wideRes = evaluateLiveSignalSetup({
+      symbol: "NIFTY",
+      candles: wideCandles,
+      spotPrice: 24110,
+      timestampMs: ts,
+      ovm9ScenarioId: 1,
+      ovm9Code: "OVM-9 #1",
+      eosLevel: 24065,
+      vwap: 24050,
+      maxSlPts: 25,
+    });
+    expect(wideRes.accepted).toBe(false);
+    expect(wideRes.confluenceChecklist.find((c) => c.id === "max_sl_cap")?.status).toBe("BLOCKED");
+  });
 });

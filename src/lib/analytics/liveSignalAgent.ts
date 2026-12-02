@@ -97,18 +97,29 @@ export interface LiveSignalRecord {
   readonly rationale: string;
 }
 
+export type ConfluenceCheckStatus = "MET" | "PENDING" | "BLOCKED";
+
+export interface ConfluenceCheckItem {
+  readonly id: "ovm9_gate" | "ema_alignment" | "vwap_cpr" | "sweep_displacement" | "max_sl_cap";
+  readonly label: string;
+  readonly status: ConfluenceCheckStatus;
+  readonly detail: string;
+}
+
 export type SignalEvaluationOutcome =
   | {
       readonly accepted: true;
       readonly signal: LiveSignalRecord;
       readonly ema10: number;
       readonly ema30: number;
+      readonly confluenceChecklist: readonly ConfluenceCheckItem[];
     }
   | {
       readonly accepted: false;
       readonly reason: SignalRejectionReason;
       readonly detail: string;
       readonly structuralSlPts?: number;
+      readonly confluenceChecklist: readonly ConfluenceCheckItem[];
     };
 
 export function computeEma(values: readonly number[], period: number): number | null {
@@ -145,12 +156,116 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
   const maxSlPts = clampMaxSlPts(input.maxSlPts ?? DEFAULT_AGENT_SL_PTS);
   const { dateIst, timeIst, minutesIst } = formatIstDateTime(input.timestampMs);
 
+  const hasBars = input.candles.length >= 30 && Number.isFinite(input.spotPrice) && input.spotPrice > 0;
+  const closes = hasBars ? input.candles.map((c) => c.close) : [];
+  const ema10 = hasBars ? computeEma(closes, 10) : null;
+  const ema30 = hasBars ? computeEma(closes, 30) : null;
+
+  let bullDisplacement = false;
+  let bearDisplacement = false;
+  let bullBias = false;
+  let bearBias = false;
+  let candidateSlPts: number | null = null;
+  let recentSwingLow = 0;
+  let recentSwingHigh = 0;
+
+  if (hasBars && ema10 != null && ema30 != null) {
+    const last = input.candles[input.candles.length - 1];
+    const prev = input.candles[input.candles.length - 2];
+    const recentLookback = input.candles.slice(-6, -1);
+    recentSwingLow = Math.min(...recentLookback.map((c) => c.low), last.low);
+    recentSwingHigh = Math.max(...recentLookback.map((c) => c.high), last.high);
+
+    bullDisplacement =
+      last.close > last.open &&
+      last.close > prev.high &&
+      (input.eosLevel != null ? last.low <= input.eosLevel + 5 && last.close > input.eosLevel : last.low <= prev.low);
+
+    bearDisplacement =
+      last.close < last.open &&
+      last.close < prev.low &&
+      (input.eorLevel != null ? last.high >= input.eorLevel - 5 && last.close < input.eorLevel : last.high >= prev.high);
+
+    bullBias =
+      ema10 > ema30 &&
+      (input.vwap == null || input.spotPrice >= input.vwap) &&
+      (input.cprPivot == null || input.spotPrice >= input.cprPivot);
+
+    bearBias =
+      ema10 < ema30 &&
+      (input.vwap == null || input.spotPrice <= input.vwap) &&
+      (input.cprPivot == null || input.spotPrice <= input.cprPivot);
+
+    const candidateSlPrice = ema10 >= ema30 ? recentSwingLow - 2 : recentSwingHigh + 2;
+    candidateSlPts = Number(Math.abs(input.spotPrice - candidateSlPrice).toFixed(1));
+  }
+
+  const isOvm9Blocked = input.ovm9ScenarioId === 8 || input.ovm9ScenarioId === 9;
+  const emaAligned = ema10 != null && ema30 != null && ema10 !== ema30;
+  const vwapCprAligned =
+    ema10 != null &&
+    ema30 != null &&
+    ((ema10 > ema30 &&
+      (input.vwap == null || input.spotPrice >= input.vwap) &&
+      (input.cprPivot == null || input.spotPrice >= input.cprPivot)) ||
+      (ema10 < ema30 &&
+        (input.vwap == null || input.spotPrice <= input.vwap) &&
+        (input.cprPivot == null || input.spotPrice <= input.cprPivot)));
+  const sweepConfirmed = bullDisplacement || bearDisplacement;
+  const slWithinCap = candidateSlPts != null && candidateSlPts <= maxSlPts;
+
+  const confluenceChecklist: ConfluenceCheckItem[] = [
+    {
+      id: "ovm9_gate",
+      label: "OVM-9 Regime Gate",
+      status: isOvm9Blocked ? "BLOCKED" : "MET",
+      detail: isOvm9Blocked ? `${input.ovm9Code} trap/whip gated` : `${input.ovm9Code} eligible`,
+    },
+    {
+      id: "ema_alignment",
+      label: "EMA 10 / EMA 30",
+      status: emaAligned ? "MET" : "PENDING",
+      detail:
+        ema10 != null && ema30 != null
+          ? `${ema10 > ema30 ? "BULL" : ema10 < ema30 ? "BEAR" : "FLAT"} (${ema10}/${ema30})`
+          : "Need >= 30 bars",
+    },
+    {
+      id: "vwap_cpr",
+      label: "VWAP / CPR Context",
+      status: vwapCprAligned ? "MET" : "PENDING",
+      detail: vwapCprAligned ? "Spot aligned with VWAP/CPR" : "Awaiting VWAP/CPR alignment",
+    },
+    {
+      id: "sweep_displacement",
+      label: "Sweep + Displacement",
+      status: sweepConfirmed ? "MET" : "PENDING",
+      detail: bullDisplacement
+        ? "Bullish sweep & displacement"
+        : bearDisplacement
+          ? "Bearish sweep & displacement"
+          : "No EOS/EOR sweep bar",
+    },
+    {
+      id: "max_sl_cap",
+      label: `Max SL Cap (15–25p)`,
+      status: candidateSlPts == null ? "PENDING" : slWithinCap ? "MET" : "BLOCKED",
+      detail:
+        candidateSlPts == null
+          ? `Cap ${maxSlPts}p`
+          : slWithinCap
+            ? `${candidateSlPts}p <= ${maxSlPts}p cap`
+            : `${candidateSlPts}p > ${maxSlPts}p cap`,
+    },
+  ];
+
   // 1. OVM-9 #8 (Dual-Side Trap) and #9 (Diverging Expansion) always suppressed
-  if (input.ovm9ScenarioId === 8 || input.ovm9ScenarioId === 9) {
+  if (isOvm9Blocked) {
     return {
       accepted: false,
       reason: "GATED_OVM9_TRAP",
       detail: `${input.ovm9Code} active — two-sided trap/expansion gated.`,
+      confluenceChecklist,
     };
   }
 
@@ -160,49 +275,18 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
       accepted: false,
       reason: "POST_CUTOFF",
       detail: "Past 15:15 IST new-entry cutoff.",
+      confluenceChecklist,
     };
   }
 
-  if (input.candles.length < 30 || !Number.isFinite(input.spotPrice) || input.spotPrice <= 0) {
+  if (!hasBars || ema10 == null || ema30 == null) {
     return {
       accepted: false,
       reason: "NO_CONFLUENCE",
       detail: "Insufficient candle history (need >= 30 bars for EMA 10/30).",
+      confluenceChecklist,
     };
   }
-
-  const closes = input.candles.map((c) => c.close);
-  const ema10 = computeEma(closes, 10);
-  const ema30 = computeEma(closes, 30);
-  if (ema10 == null || ema30 == null) {
-    return { accepted: false, reason: "NO_CONFLUENCE", detail: "EMA 10/30 unavailable." };
-  }
-
-  const last = input.candles[input.candles.length - 1];
-  const prev = input.candles[input.candles.length - 2];
-  const recentLookback = input.candles.slice(-6, -1);
-  const recentSwingLow = Math.min(...recentLookback.map((c) => c.low), last.low);
-  const recentSwingHigh = Math.max(...recentLookback.map((c) => c.high), last.high);
-
-  const bullDisplacement =
-    last.close > last.open &&
-    last.close > prev.high &&
-    (input.eosLevel != null ? last.low <= input.eosLevel + 5 && last.close > input.eosLevel : last.low <= prev.low);
-
-  const bearDisplacement =
-    last.close < last.open &&
-    last.close < prev.low &&
-    (input.eorLevel != null ? last.high >= input.eorLevel - 5 && last.close < input.eorLevel : last.high >= prev.high);
-
-  const bullBias =
-    ema10 > ema30 &&
-    (input.vwap == null || input.spotPrice >= input.vwap) &&
-    (input.cprPivot == null || input.spotPrice >= input.cprPivot);
-
-  const bearBias =
-    ema10 < ema30 &&
-    (input.vwap == null || input.spotPrice <= input.vwap) &&
-    (input.cprPivot == null || input.spotPrice <= input.cprPivot);
 
   let direction: SignalDirection | null = null;
   let structuralSlPrice = 0;
@@ -214,6 +298,7 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
         accepted: false,
         reason: "DIRECTION_GATED",
         detail: `${input.ovm9Code} is BEARISH_ONLY; bullish signal suppressed.`,
+        confluenceChecklist,
       };
     }
     direction = "BUY_CE";
@@ -230,6 +315,7 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
         accepted: false,
         reason: "DIRECTION_GATED",
         detail: `${input.ovm9Code} is BULLISH_ONLY; bearish signal suppressed.`,
+        confluenceChecklist,
       };
     }
     direction = "BUY_PE";
@@ -247,6 +333,7 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
       accepted: false,
       reason: "NO_CONFLUENCE",
       detail: "Waiting for EMA 10/30 + VWAP/CPR + sweep displacement confluence.",
+      confluenceChecklist,
     };
   }
 
@@ -260,6 +347,7 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
       reason: "REJECTED_WIDE_SL",
       detail: `Structural SL ${rawSlPts.toFixed(1)} pts exceeds ${maxSlPts} pt max cap.`,
       structuralSlPts: Number(rawSlPts.toFixed(2)),
+      confluenceChecklist,
     };
   }
 
@@ -277,6 +365,7 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
     accepted: true,
     ema10,
     ema30,
+    confluenceChecklist,
     signal: {
       signalId: `sig-${input.symbol}-${dateIst}-${timeIst.replace(/:/g, "")}`,
       dateIst,
