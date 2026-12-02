@@ -65,6 +65,8 @@ export interface LiveSignalEvaluationInput {
   readonly oneSidedGating?: "BULLISH_ONLY" | "BEARISH_ONLY" | "NONE";
   readonly eosLevel?: number | null;
   readonly eorLevel?: number | null;
+  readonly wttSupportLevel?: number | null;
+  readonly wtbResistanceLevel?: number | null;
   readonly vwap?: number | null;
   readonly cprPivot?: number | null;
   readonly maxSlPts?: number;
@@ -163,6 +165,8 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
 
   let bullDisplacement = false;
   let bearDisplacement = false;
+  let bullSweepZone: string | null = null;
+  let bearSweepZone: string | null = null;
   let bullBias = false;
   let bearBias = false;
   let candidateSlPts: number | null = null;
@@ -173,18 +177,64 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
     const last = input.candles[input.candles.length - 1];
     const prev = input.candles[input.candles.length - 2];
     const recentLookback = input.candles.slice(-6, -1);
-    recentSwingLow = Math.min(...recentLookback.map((c) => c.low), last.low);
-    recentSwingHigh = Math.max(...recentLookback.map((c) => c.high), last.high);
+    const priorSwingLow = Math.min(...recentLookback.map((c) => c.low));
+    const priorSwingHigh = Math.max(...recentLookback.map((c) => c.high));
+    recentSwingLow = Math.min(priorSwingLow, last.low);
+    recentSwingHigh = Math.max(priorSwingHigh, last.high);
 
-    bullDisplacement =
-      last.close > last.open &&
-      last.close > prev.high &&
-      (input.eosLevel != null ? last.low <= input.eosLevel + 5 && last.close > input.eosLevel : last.low <= prev.low);
+    const sweepTolerance = Math.max(5, Number((input.spotPrice * 0.0004).toFixed(2)));
 
-    bearDisplacement =
-      last.close < last.open &&
-      last.close < prev.low &&
-      (input.eorLevel != null ? last.high >= input.eorLevel - 5 && last.close < input.eorLevel : last.high >= prev.high);
+    if (last.close > last.open && last.close > prev.high) {
+      const sweptEos =
+        input.eosLevel != null && last.low <= input.eosLevel + 5 && last.close > input.eosLevel;
+      const sweptWtt =
+        input.wttSupportLevel != null &&
+        last.low <= input.wttSupportLevel + sweepTolerance &&
+        last.close > input.wttSupportLevel;
+      const sweptVwapOrCpr =
+        (input.vwap != null && last.low <= input.vwap + sweepTolerance && last.close > input.vwap) ||
+        (input.cprPivot != null &&
+          last.low <= input.cprPivot + sweepTolerance &&
+          last.close > input.cprPivot);
+      const sweptSwingLow = last.low <= Math.min(prev.low, priorSwingLow);
+
+      bullSweepZone = sweptEos
+        ? "EOS"
+        : sweptWtt
+          ? "WTT Support"
+          : sweptVwapOrCpr
+            ? "VWAP/CPR"
+            : sweptSwingLow
+              ? "Swing Low"
+              : null;
+      bullDisplacement = bullSweepZone != null;
+    }
+
+    if (last.close < last.open && last.close < prev.low) {
+      const sweptEor =
+        input.eorLevel != null && last.high >= input.eorLevel - 5 && last.close < input.eorLevel;
+      const sweptWtb =
+        input.wtbResistanceLevel != null &&
+        last.high >= input.wtbResistanceLevel - sweepTolerance &&
+        last.close < input.wtbResistanceLevel;
+      const sweptVwapOrCprBear =
+        (input.vwap != null && last.high >= input.vwap - sweepTolerance && last.close < input.vwap) ||
+        (input.cprPivot != null &&
+          last.high >= input.cprPivot - sweepTolerance &&
+          last.close < input.cprPivot);
+      const sweptSwingHigh = last.high >= Math.max(prev.high, priorSwingHigh);
+
+      bearSweepZone = sweptEor
+        ? "EOR"
+        : sweptWtb
+          ? "WTB Resistance"
+          : sweptVwapOrCprBear
+            ? "VWAP/CPR"
+            : sweptSwingHigh
+              ? "Swing High"
+              : null;
+      bearDisplacement = bearSweepZone != null;
+    }
 
     bullBias =
       ema10 > ema30 &&
@@ -240,11 +290,11 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
       id: "sweep_displacement",
       label: "Sweep + Displacement",
       status: sweepConfirmed ? "MET" : "PENDING",
-      detail: bullDisplacement
-        ? "Bullish sweep & displacement"
-        : bearDisplacement
-          ? "Bearish sweep & displacement"
-          : "No EOS/EOR sweep bar",
+      detail: bullSweepZone
+        ? `Bullish ${bullSweepZone} sweep & displacement`
+        : bearSweepZone
+          ? `Bearish ${bearSweepZone} sweep & displacement`
+          : "Awaiting EOS/EOR or intraday swing sweep",
     },
     {
       id: "max_sl_cap",
@@ -306,7 +356,7 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
     rationaleParts = [
       `${input.ovm9Code}`,
       "EMA10>EMA30",
-      input.eosLevel != null ? `EOS sweep(${input.eosLevel})` : "Bull displacement",
+      `${bullSweepZone ?? "Bull"} sweep`,
       input.vwap != null ? "Above VWAP" : "Trend aligned",
     ];
   } else if (bearDisplacement && bearBias) {
@@ -323,7 +373,7 @@ export function evaluateLiveSignalSetup(input: LiveSignalEvaluationInput): Signa
     rationaleParts = [
       `${input.ovm9Code}`,
       "EMA10<EMA30",
-      input.eorLevel != null ? `EOR sweep(${input.eorLevel})` : "Bear displacement",
+      `${bearSweepZone ?? "Bear"} sweep`,
       input.vwap != null ? "Below VWAP" : "Trend aligned",
     ];
   }

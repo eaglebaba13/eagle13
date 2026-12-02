@@ -273,4 +273,49 @@ describe("liveSignalAgent", () => {
     expect(wideRes.accepted).toBe(false);
     expect(wideRes.confluenceChecklist.find((c) => c.id === "max_sl_cap")?.status).toBe("BLOCKED");
   });
+
+  it("triggers intraday WTT Support / Swing Low sweep + displacement even when EOS/EOR are far apart", () => {
+    const ts = Date.parse("2026-12-02T10:30:00+05:30");
+    // base=24020 -> recent lookback lows >= 24094 -> structural SL = 24092; spot = 24110 -> 18 pts <= 20 pt cap
+    const candles = makeUptrendCandles(32, 24020, 24094, 24110);
+
+    // Wide EOS=23800 & EOR=24500, but active WTT Support=24096 swept and reclaimed
+    const wttRes = evaluateLiveSignalSetup({
+      symbol: "NIFTY",
+      candles,
+      spotPrice: 24110,
+      timestampMs: ts,
+      ovm9ScenarioId: 4,
+      ovm9Code: "OVM-9 #4",
+      oneSidedGating: "BULLISH_ONLY",
+      eosLevel: 23800,
+      eorLevel: 24500,
+      wttSupportLevel: 24096,
+      vwap: 24050,
+      maxSlPts: 20,
+    });
+    expect(wttRes.accepted).toBe(true);
+    expect(wttRes.confluenceChecklist.find((c) => c.id === "sweep_displacement")?.status).toBe("MET");
+    expect(wttRes.confluenceChecklist.find((c) => c.id === "sweep_displacement")?.detail).toContain("WTT Support");
+    if (wttRes.accepted) {
+      expect(wttRes.signal.rationale).toContain("WTT Support sweep");
+      expect(wttRes.signal.slPoints).toBe(18);
+    }
+
+    // Also works on pure lower-TF Swing Low sweep when EOS/EOR are wide and WTT is null
+    const swingRes = evaluateLiveSignalSetup({
+      symbol: "NIFTY",
+      candles,
+      spotPrice: 24110,
+      timestampMs: ts,
+      ovm9ScenarioId: 1,
+      ovm9Code: "OVM-9 #1",
+      eosLevel: 23800,
+      eorLevel: 24500,
+      vwap: 24050,
+      maxSlPts: 20,
+    });
+    expect(swingRes.accepted).toBe(true);
+    expect(swingRes.confluenceChecklist.find((c) => c.id === "sweep_displacement")?.detail).toContain("Swing Low");
+  });
 });

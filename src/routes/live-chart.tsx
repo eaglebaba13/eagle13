@@ -830,6 +830,8 @@ function LiveChartSelection({
         oneSidedGating: ocIntelligence?.rsbExecution.oneSidedGating ?? "NONE",
         eosLevel: ocIntelligence?.pazSup.reversalPrice ?? null,
         eorLevel: ocIntelligence?.pazRes.reversalPrice ?? null,
+        wttSupportLevel: ocIntelligence?.pdiBot.isDrifting ? ocIntelligence.pdiBot.secondaryStrike : null,
+        wtbResistanceLevel: ocIntelligence?.pdiTop.isDrifting ? ocIntelligence.pdiTop.secondaryStrike : null,
         maxSlPts: copilotMaxSlPts,
       });
       setLastCopilotOutcome(outcome);
