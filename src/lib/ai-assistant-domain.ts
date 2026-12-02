@@ -248,6 +248,28 @@ const DOMAIN_RULES: readonly DomainRule[] = [
     ].join("\n"),
   },
   {
+    id: "fractal-liquidity-pullback",
+    patterns: [
+      /\bfractal\s*liquidity\b/i,
+      /\bpullback\s*(?:preset|methodology|strategy|setup)\b/i,
+      /\bmulti[-\s]*timeframe\s*(?:liquidity|pullback)\b/i,
+    ],
+    en: [
+      "**EagleBABA Fractal Liquidity & Pullback (Research & Education Only):**",
+      "1. **Higher-TF Objective:** Identify the primary external liquidity draw (PDH/PDL or HTF swing high/low) to establish directional bias.",
+      "2. **Equilibrium Filter:** Wait for price to pull back into **Discount** (`< 50%` range for longs) or **Premium** (`> 50%` range for shorts).",
+      "3. **Lower-TF Sweep & Displacement:** Look for a minor liquidity sweep followed by structure shift (`CHoCH`) / displacement and `FVG` or Order Block retest.",
+      "4. **Invalidation Stop & R:R Targets:** Anchor `Invalidation Stop` beyond the swept swing extreme and evaluate `>= 1:2` R:R toward opposing HTF liquidity. *(Available as a read-only research preset on `/backtest` SMC mode; for research & education only.)*",
+    ].join("\n"),
+    hi: [
+      "**EagleBABA Fractal Liquidity & Pullback (केवल रिसर्च और शिक्षा के लिए):**",
+      "1. **Higher-TF Objective:** मुख्य बाहरी लिक्विडिटी लक्ष्य (PDH/PDL या HTF स्विंग हाई/लो) पहचानकर दिशात्मक संदर्भ तय करें।",
+      "2. **Equilibrium Filter:** लॉन्ग के लिए **Discount** (`< 50%`) या शॉर्ट के लिए **Premium** (`> 50%`) ज़ोन में पुलबैक की प्रतीक्षा करें।",
+      "3. **Lower-TF Sweep & Displacement:** माइनर लिक्विडिटी स्वीप के बाद `CHoCH` / डिस्प्लेसमेंट और `FVG` या ऑर्डर ब्लॉक रीटेस्ट कन्फर्म करें।",
+      "4. **Invalidation Stop और R:R:** स्वीप किए गए स्विंग के बाहर `Invalidation Stop` रखें और विपरीत HTF लिक्विडिटी तक `>= 1:2` R:R का मूल्यांकन करें। *(यह `/backtest` के SMC पैनल में रिसर्च प्रीसेट के रूप में उपलब्ध है।)*",
+    ].join("\n"),
+  },
+  {
     id: "ovm9-scenarios",
     patterns: [
       /\bovm[-\s]*9\b.*(?:#?[1-9]|scenario|combination|matrix|eos|eor)/i,

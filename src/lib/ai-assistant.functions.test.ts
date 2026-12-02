@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { FRACTAL_LIQUIDITY_PULLBACK_PRESET } from "./backtest/optimizer-presets";
 import {
   sanitizeAssistantOutput,
   buildDomainFallbackAnswer,
@@ -201,5 +202,27 @@ describe("resolveAiAssistantReply & intent-aware bilingual domain intelligence",
     expect(sanitizeAssistantOutput("Bearer abcdefghijklmnopqrstuvwxyz1234")).toContain("cannot share");
     expect(sanitizeAssistantOutput("process.env.OPENAI_API_KEY")).toContain("cannot share");
     expect(sanitizeAssistantOutput("exact equation: Math.sqrt(price) * 0.618")).toContain("cannot share");
+  });
+
+  it("provides Fractal Liquidity & Pullback research preset and assistant knowledge without external creator names", () => {
+    expect(FRACTAL_LIQUIDITY_PULLBACK_PRESET.readOnly).toBe(true);
+    expect(FRACTAL_LIQUIDITY_PULLBACK_PRESET.disclaimer).toContain("RESEARCH PRESET ONLY");
+    expect(FRACTAL_LIQUIDITY_PULLBACK_PRESET.signalDefaults.liquidityEnabled).toBe(true);
+    expect(FRACTAL_LIQUIDITY_PULLBACK_PRESET.signalDefaults.premiumDiscountEnabled).toBe(true);
+    expect(FRACTAL_LIQUIDITY_PULLBACK_PRESET.executionDefaults.stopMode).toBe("liquidity");
+    expect(FRACTAL_LIQUIDITY_PULLBACK_PRESET.executionDefaults.targetMode).toBe("opposing_liquidity");
+    expect(FRACTAL_LIQUIDITY_PULLBACK_PRESET.executionDefaults.rr).toBe(2);
+
+    const en = buildDomainFallbackAnswer("Explain Fractal Liquidity & Pullback", "en");
+    expect(en).toContain("Higher-TF Objective");
+    expect(en).toContain("Equilibrium Filter");
+    expect(en).toContain("Lower-TF Sweep & Displacement");
+    expect(en).toContain("Invalidation Stop");
+    expect(en).toContain("research & education only");
+
+    const hi = buildDomainFallbackAnswer("Fractal Liquidity & Pullback kya hai", "hi");
+    expect(hi).toContain("Higher-TF Objective");
+    expect(hi).toContain("Invalidation Stop");
+    expect(hi).toContain("रिसर्च और शिक्षा");
   });
 });

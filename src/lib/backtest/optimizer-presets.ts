@@ -115,3 +115,39 @@ export function serializePreset(preset: OptimizerPreset): string {
 export function serializePresetLibrary(lib: OptimizerPresetLibrary): string {
   return JSON.stringify(lib, null, 2);
 }
+
+/**
+ * Multi-Timeframe Fractal Liquidity & Pullback Research Preset.
+ * Explicitly for research & education only — never applied to live order execution.
+ */
+export const FRACTAL_LIQUIDITY_PULLBACK_PRESET = Object.freeze({
+  id: "preset-fractal-liquidity-pullback-v1",
+  name: "Fractal Liquidity & Pullback (MTF)",
+  strategy: "SMC" as OptimizerResult["strategy"],
+  readOnly: true as const,
+  disclaimer: "RESEARCH PRESET ONLY — NEVER APPLIED TO LIVE TRADING" as const,
+  methodology: {
+    higherTimeframeObjective:
+      "Map Higher-TF external liquidity draws (PDH/PDL, prior swing highs/lows) to define directional draw.",
+    equilibriumFilter:
+      "Require pullback into Discount (< 50% range) for longs or Premium (> 50% range) for shorts before lower-TF trigger.",
+    lowerTimeframeTrigger:
+      "Confirm minor liquidity sweep followed by CHoCH displacement and FVG / Order Block retest on execution timeframe.",
+    invalidationAndTargets:
+      "Anchor Invalidation Stop beyond the swept swing extreme and target opposing HTF liquidity at >= 1:2 R:R.",
+  },
+  signalDefaults: {
+    minScore: 65,
+    liquidityEnabled: true,
+    premiumDiscountEnabled: true,
+    vwapEnabled: true,
+    fvgValidityBars: 12,
+    obValidityBars: 20,
+  },
+  executionDefaults: {
+    entryMode: "next_open" as const,
+    stopMode: "liquidity" as const,
+    targetMode: "opposing_liquidity" as const,
+    rr: 2,
+  },
+});

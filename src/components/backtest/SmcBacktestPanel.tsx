@@ -31,6 +31,7 @@ import { downloadBlob } from "@/lib/download";
 import type { HistoricalBacktestResult } from "@/lib/backtest/result";
 import type { CostModel } from "@/lib/backtest/cost-model";
 import { publishResearchPayload } from "@/lib/backtest/research-payload-store";
+import { FRACTAL_LIQUIDITY_PULLBACK_PRESET } from "@/lib/backtest/optimizer-presets";
 
 const C = {
   bg: "var(--eb-bg)",
@@ -183,12 +184,62 @@ export default function SmcBacktestPanel() {
   }, [instrument, timeframe, from, to, mode, providerName, csvText, signalCfg, exec, costs]);
 
   const stats = useMemo(() => summarize(result), [result]);
+  const [activePresetNote, setActivePresetNote] = useState<string | null>(null);
+
+  const applyFractalPreset = useCallback(() => {
+    setTimeframe("5m");
+    setSignalCfg((prev) => ({
+      ...prev,
+      ...FRACTAL_LIQUIDITY_PULLBACK_PRESET.signalDefaults,
+    }));
+    setExec((prev) => ({
+      ...prev,
+      ...FRACTAL_LIQUIDITY_PULLBACK_PRESET.executionDefaults,
+    }));
+    setActivePresetNote(FRACTAL_LIQUIDITY_PULLBACK_PRESET.disclaimer);
+  }, []);
 
   return (
     <div style={{ display: "grid", gap: 12, fontFamily: "var(--eb-mono)" }}>
-      <div style={{ fontSize: 13, color: C.orange, letterSpacing: 1 }}>
-        🧭 SMC HISTORICAL BACKTEST · SMC_V1
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <div style={{ fontSize: 13, color: C.orange, letterSpacing: 1 }}>
+          🧭 SMC HISTORICAL BACKTEST · SMC_V1
+        </div>
+        <button
+          type="button"
+          onClick={applyFractalPreset}
+          style={{
+            padding: "6px 10px",
+            borderRadius: 6,
+            border: "1px solid rgba(245, 158, 11, 0.45)",
+            background: "#11161f",
+            color: "#fbbf24",
+            fontSize: 11,
+            fontWeight: 700,
+            cursor: "pointer",
+          }}
+          title="Load Multi-Timeframe Fractal Liquidity & Pullback research preset (Research & Education Only)"
+        >
+          ⚡ Load Fractal Liquidity &amp; Pullback Preset (Research Only)
+        </button>
       </div>
+
+      {activePresetNote && (
+        <div
+          style={{
+            padding: "8px 12px",
+            borderRadius: 6,
+            border: "1px solid rgba(245, 158, 11, 0.3)",
+            background: "#090c10",
+            fontSize: 11,
+            color: "#d4d4d8",
+          }}
+        >
+          <strong style={{ color: "#fbbf24" }}>{FRACTAL_LIQUIDITY_PULLBACK_PRESET.name}:</strong>{" "}
+          HTF Liquidity Draw → 50% Equilibrium Filter → LTF Sweep &amp; Displacement → Invalidation Stop &amp; Opposing Liquidity R:R.{" "}
+          <span style={{ color: "#9ca3af" }}>({activePresetNote})</span>
+        </div>
+      )}
 
       {/* Data input */}
       <div style={panel}>
