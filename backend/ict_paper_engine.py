@@ -264,21 +264,43 @@ def detect_ict_fvg_setup(
     return None
 
 
+def resolve_telegram_chat_ids() -> List[str]:
+    """Collect deduplicated target chat IDs from TELEGRAM_CHAT_ID, TELEGRAM_BROADCAST_CHAT_ID, and TELEGRAM_CHAT_IDS."""
+    raw_sources = [
+        os.environ.get("TELEGRAM_CHAT_ID", ""),
+        os.environ.get("TELEGRAM_BROADCAST_CHAT_ID", ""),
+        os.environ.get("TELEGRAM_CHAT_IDS", ""),
+    ]
+    seen: set[str] = set()
+    result: List[str] = []
+    for source in raw_sources:
+        for part in source.split(","):
+            cid = part.strip()
+            if cid and cid not in seen:
+                seen.add(cid)
+                result.append(cid)
+    return result
+
+
 class TelegramNotifier:
     def __init__(self) -> None:
         self.token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-        self.chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+        self.chat_ids = resolve_telegram_chat_ids()
         self.enabled = os.environ.get("TELEGRAM_ENABLED", "true").lower() in ("1", "true", "yes")
 
     async def send(self, text: str) -> None:
-        if not self.enabled or not self.token or not self.chat_id:
+        if not self.enabled or not self.token or not self.chat_ids:
             return
         url = f"https://api.telegram.org/bot{self.token}/sendMessage"
         try:
             async with httpx.AsyncClient(timeout=8.0) as client:
-                await client.post(url, json={"chat_id": self.chat_id, "text": text, "parse_mode": "HTML"})
+                for chat_id in self.chat_ids:
+                    try:
+                        await client.post(url, json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
+                    except Exception as exc:
+                        logger.warning("Telegram alert dispatch failed for a target chat: %s", type(exc).__name__)
         except Exception as exc:
-            logger.warning("Telegram alert dispatch failed: %s", type(exc).__name__)
+            logger.warning("Telegram client initialization failed: %s", type(exc).__name__)
 
 
 class GoldFeedAdapter:

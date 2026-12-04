@@ -1,14 +1,18 @@
 import asyncio
+import os
 import tempfile
 import unittest
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from ict_paper_engine import (
     Candle,
     IctPaperEngine,
+    TelegramNotifier,
     detect_ict_fvg_setup,
     is_in_kill_zone,
+    resolve_telegram_chat_ids,
 )
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -117,6 +121,42 @@ class IctPaperEngineTests(unittest.TestCase):
             # Async tick smoke check
             asyncio.run(eng.process_tick("BTCUSDT", 95000.0))
             self.assertEqual(eng.get_state()["perAsset"]["BTCUSDT"]["price"], 95000.0)
+
+    def test_telegram_multi_chat_dedup_and_isolation(self):
+        with patch.dict(
+            os.environ,
+            {
+                "TELEGRAM_BOT_TOKEN": "dummy-token",
+                "TELEGRAM_CHAT_ID": "-1001",
+                "TELEGRAM_BROADCAST_CHAT_ID": "-1002",
+                "TELEGRAM_CHAT_IDS": "-1001, , -1003, -1002",
+                "TELEGRAM_ENABLED": "true",
+            },
+            clear=False,
+        ):
+            ids = resolve_telegram_chat_ids()
+            self.assertEqual(ids, ["-1001", "-1002", "-1003"])
+
+            delivered: list[str] = []
+
+            class FakeClient:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+                async def post(self, _url, json):
+                    if json["chat_id"] == "-1001":
+                        raise RuntimeError("transient error")
+                    delivered.append(json["chat_id"])
+
+            notifier = TelegramNotifier()
+            with patch("ict_paper_engine.httpx.AsyncClient", return_value=FakeClient()):
+                asyncio.run(notifier.send("test alert"))
+
+            # First chat failure must not block remaining chats
+            self.assertEqual(delivered, ["-1002", "-1003"])
 
 
 if __name__ == "__main__":
