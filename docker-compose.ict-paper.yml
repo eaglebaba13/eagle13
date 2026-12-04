@@ -1,0 +1,27 @@
+services:
+  ict-paper-engine:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: eaglebaba-ict-paper
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8100:8000"
+    env_file:
+      - .env
+    environment:
+      - ICT_PAPER_DB_PATH=/app/data/ict_paper.db
+    volumes:
+      - ./data/ict-paper:/app/data
+    networks:
+      - coolify
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/ict-paper/state"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+networks:
+  coolify:
+    external: true

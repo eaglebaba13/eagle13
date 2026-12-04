@@ -112,6 +112,18 @@ export const NAV_REGISTRY: NavItem[] = [
     badge: "LIVE",
   },
   {
+    id: "ict-paper",
+    label: "ICT Paper Trading",
+    icon: Activity,
+    to: "/ict-paper",
+    section: "CORE",
+    order: 42.5,
+    status: "RESEARCH",
+    desktopVisible: true,
+    mobileVisible: true,
+    badge: "PAPER",
+  },
+  {
     id: "chronowheel",
     label: "ChronoWheel (GCD)",
     icon: Orbit,

@@ -25,6 +25,7 @@ import { Route as LiveTerminalRouteImport } from './routes/live-terminal'
 import { Route as LiveMarketTerminalRouteImport } from './routes/live-market-terminal'
 import { Route as LiveLevelsRouteImport } from './routes/live-levels'
 import { Route as LiveChartRouteImport } from './routes/live-chart'
+import { Route as IctPaperRouteImport } from './routes/ict-paper'
 import { Route as GannGapOutlookRouteImport } from './routes/gann-gap-outlook'
 import { Route as DecisionRouteImport } from './routes/decision'
 import { Route as CryptoRouteImport } from './routes/crypto'
@@ -68,6 +69,8 @@ import { Route as AuthenticatedBillingRouteImport } from './routes/_authenticate
 import { Route as AuthenticatedBacktestLabRouteImport } from './routes/_authenticated/backtest-lab'
 import { Route as AuthenticatedAlertsRouteImport } from './routes/_authenticated/alerts'
 import { Route as AuthenticatedAiMarketAssistantRouteImport } from './routes/_authenticated/ai-market-assistant'
+import { Route as ApiIctPaperStreamRouteImport } from './routes/api/ict-paper/stream'
+import { Route as ApiIctPaperStateRouteImport } from './routes/api/ict-paper/state'
 import { Route as AuthenticatedResearchLabSignalsRouteImport } from './routes/_authenticated/research-lab.signals'
 import { Route as AuthenticatedResearchLabRunsRouteImport } from './routes/_authenticated/research-lab.runs'
 import { Route as AuthenticatedResearchLabInstitutionalFlowRouteImport } from './routes/_authenticated/research-lab.institutional-flow'
@@ -176,6 +179,11 @@ const LiveLevelsRoute = LiveLevelsRouteImport.update({
 const LiveChartRoute = LiveChartRouteImport.update({
   id: '/live-chart',
   path: '/live-chart',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const IctPaperRoute = IctPaperRouteImport.update({
+  id: '/ict-paper',
+  path: '/ict-paper',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GannGapOutlookRoute = GannGapOutlookRouteImport.update({
@@ -409,6 +417,16 @@ const AuthenticatedAiMarketAssistantRoute =
     path: '/ai-market-assistant',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const ApiIctPaperStreamRoute = ApiIctPaperStreamRouteImport.update({
+  id: '/api/ict-paper/stream',
+  path: '/api/ict-paper/stream',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiIctPaperStateRoute = ApiIctPaperStateRouteImport.update({
+  id: '/api/ict-paper/state',
+  path: '/api/ict-paper/state',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthenticatedResearchLabSignalsRoute =
   AuthenticatedResearchLabSignalsRouteImport.update({
     id: '/signals',
@@ -593,6 +611,7 @@ export interface FileRoutesByFullPath {
   '/crypto': typeof CryptoRouteWithChildren
   '/decision': typeof DecisionRoute
   '/gann-gap-outlook': typeof GannGapOutlookRoute
+  '/ict-paper': typeof IctPaperRoute
   '/live-chart': typeof LiveChartRoute
   '/live-levels': typeof LiveLevelsRoute
   '/live-market-terminal': typeof LiveMarketTerminalRoute
@@ -666,6 +685,8 @@ export interface FileRoutesByFullPath {
   '/research-lab/institutional-flow': typeof AuthenticatedResearchLabInstitutionalFlowRoute
   '/research-lab/runs': typeof AuthenticatedResearchLabRunsRouteWithChildren
   '/research-lab/signals': typeof AuthenticatedResearchLabSignalsRoute
+  '/api/ict-paper/state': typeof ApiIctPaperStateRoute
+  '/api/ict-paper/stream': typeof ApiIctPaperStreamRoute
   '/research-lab/runs/$runId': typeof AuthenticatedResearchLabRunsRunIdRoute
   '/api/public/hooks/morning-brief': typeof ApiPublicHooksMorningBriefRoute
   '/api/public/webhooks/razorpay': typeof ApiPublicWebhooksRazorpayRoute
@@ -682,6 +703,7 @@ export interface FileRoutesByTo {
   '/crypto': typeof CryptoRouteWithChildren
   '/decision': typeof DecisionRoute
   '/gann-gap-outlook': typeof GannGapOutlookRoute
+  '/ict-paper': typeof IctPaperRoute
   '/live-chart': typeof LiveChartRoute
   '/live-levels': typeof LiveLevelsRoute
   '/live-market-terminal': typeof LiveMarketTerminalRoute
@@ -755,6 +777,8 @@ export interface FileRoutesByTo {
   '/research-lab/institutional-flow': typeof AuthenticatedResearchLabInstitutionalFlowRoute
   '/research-lab/runs': typeof AuthenticatedResearchLabRunsRouteWithChildren
   '/research-lab/signals': typeof AuthenticatedResearchLabSignalsRoute
+  '/api/ict-paper/state': typeof ApiIctPaperStateRoute
+  '/api/ict-paper/stream': typeof ApiIctPaperStreamRoute
   '/research-lab/runs/$runId': typeof AuthenticatedResearchLabRunsRunIdRoute
   '/api/public/hooks/morning-brief': typeof ApiPublicHooksMorningBriefRoute
   '/api/public/webhooks/razorpay': typeof ApiPublicWebhooksRazorpayRoute
@@ -773,6 +797,7 @@ export interface FileRoutesById {
   '/crypto': typeof CryptoRouteWithChildren
   '/decision': typeof DecisionRoute
   '/gann-gap-outlook': typeof GannGapOutlookRoute
+  '/ict-paper': typeof IctPaperRoute
   '/live-chart': typeof LiveChartRoute
   '/live-levels': typeof LiveLevelsRoute
   '/live-market-terminal': typeof LiveMarketTerminalRoute
@@ -846,6 +871,8 @@ export interface FileRoutesById {
   '/_authenticated/research-lab/institutional-flow': typeof AuthenticatedResearchLabInstitutionalFlowRoute
   '/_authenticated/research-lab/runs': typeof AuthenticatedResearchLabRunsRouteWithChildren
   '/_authenticated/research-lab/signals': typeof AuthenticatedResearchLabSignalsRoute
+  '/api/ict-paper/state': typeof ApiIctPaperStateRoute
+  '/api/ict-paper/stream': typeof ApiIctPaperStreamRoute
   '/_authenticated/research-lab/runs/$runId': typeof AuthenticatedResearchLabRunsRunIdRoute
   '/api/public/hooks/morning-brief': typeof ApiPublicHooksMorningBriefRoute
   '/api/public/webhooks/razorpay': typeof ApiPublicWebhooksRazorpayRoute
@@ -864,6 +891,7 @@ export interface FileRouteTypes {
     | '/crypto'
     | '/decision'
     | '/gann-gap-outlook'
+    | '/ict-paper'
     | '/live-chart'
     | '/live-levels'
     | '/live-market-terminal'
@@ -937,6 +965,8 @@ export interface FileRouteTypes {
     | '/research-lab/institutional-flow'
     | '/research-lab/runs'
     | '/research-lab/signals'
+    | '/api/ict-paper/state'
+    | '/api/ict-paper/stream'
     | '/research-lab/runs/$runId'
     | '/api/public/hooks/morning-brief'
     | '/api/public/webhooks/razorpay'
@@ -953,6 +983,7 @@ export interface FileRouteTypes {
     | '/crypto'
     | '/decision'
     | '/gann-gap-outlook'
+    | '/ict-paper'
     | '/live-chart'
     | '/live-levels'
     | '/live-market-terminal'
@@ -1026,6 +1057,8 @@ export interface FileRouteTypes {
     | '/research-lab/institutional-flow'
     | '/research-lab/runs'
     | '/research-lab/signals'
+    | '/api/ict-paper/state'
+    | '/api/ict-paper/stream'
     | '/research-lab/runs/$runId'
     | '/api/public/hooks/morning-brief'
     | '/api/public/webhooks/razorpay'
@@ -1043,6 +1076,7 @@ export interface FileRouteTypes {
     | '/crypto'
     | '/decision'
     | '/gann-gap-outlook'
+    | '/ict-paper'
     | '/live-chart'
     | '/live-levels'
     | '/live-market-terminal'
@@ -1116,6 +1150,8 @@ export interface FileRouteTypes {
     | '/_authenticated/research-lab/institutional-flow'
     | '/_authenticated/research-lab/runs'
     | '/_authenticated/research-lab/signals'
+    | '/api/ict-paper/state'
+    | '/api/ict-paper/stream'
     | '/_authenticated/research-lab/runs/$runId'
     | '/api/public/hooks/morning-brief'
     | '/api/public/webhooks/razorpay'
@@ -1134,6 +1170,7 @@ export interface RootRouteChildren {
   CryptoRoute: typeof CryptoRouteWithChildren
   DecisionRoute: typeof DecisionRoute
   GannGapOutlookRoute: typeof GannGapOutlookRoute
+  IctPaperRoute: typeof IctPaperRoute
   LiveChartRoute: typeof LiveChartRoute
   LiveLevelsRoute: typeof LiveLevelsRoute
   LiveMarketTerminalRoute: typeof LiveMarketTerminalRoute
@@ -1155,6 +1192,8 @@ export interface RootRouteChildren {
   DevAstroAuditRoute: typeof DevAstroAuditRoute
   DevAstroFixtureCaptureRoute: typeof DevAstroFixtureCaptureRoute
   DevDiagnosticsRoute: typeof DevDiagnosticsRoute
+  ApiIctPaperStateRoute: typeof ApiIctPaperStateRoute
+  ApiIctPaperStreamRoute: typeof ApiIctPaperStreamRoute
   ApiPublicHooksMorningBriefRoute: typeof ApiPublicHooksMorningBriefRoute
   ApiPublicWebhooksRazorpayRoute: typeof ApiPublicWebhooksRazorpayRoute
 }
@@ -1271,6 +1310,13 @@ declare module '@tanstack/react-router' {
       path: '/live-chart'
       fullPath: '/live-chart'
       preLoaderRoute: typeof LiveChartRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/ict-paper': {
+      id: '/ict-paper'
+      path: '/ict-paper'
+      fullPath: '/ict-paper'
+      preLoaderRoute: typeof IctPaperRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/gann-gap-outlook': {
@@ -1573,6 +1619,20 @@ declare module '@tanstack/react-router' {
       fullPath: '/ai-market-assistant'
       preLoaderRoute: typeof AuthenticatedAiMarketAssistantRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/api/ict-paper/stream': {
+      id: '/api/ict-paper/stream'
+      path: '/api/ict-paper/stream'
+      fullPath: '/api/ict-paper/stream'
+      preLoaderRoute: typeof ApiIctPaperStreamRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/ict-paper/state': {
+      id: '/api/ict-paper/state'
+      path: '/api/ict-paper/state'
+      fullPath: '/api/ict-paper/state'
+      preLoaderRoute: typeof ApiIctPaperStateRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/_authenticated/research-lab/signals': {
       id: '/_authenticated/research-lab/signals'
@@ -1958,6 +2018,7 @@ const rootRouteChildren: RootRouteChildren = {
   CryptoRoute: CryptoRouteWithChildren,
   DecisionRoute: DecisionRoute,
   GannGapOutlookRoute: GannGapOutlookRoute,
+  IctPaperRoute: IctPaperRoute,
   LiveChartRoute: LiveChartRoute,
   LiveLevelsRoute: LiveLevelsRoute,
   LiveMarketTerminalRoute: LiveMarketTerminalRoute,
@@ -1979,6 +2040,8 @@ const rootRouteChildren: RootRouteChildren = {
   DevAstroAuditRoute: DevAstroAuditRoute,
   DevAstroFixtureCaptureRoute: DevAstroFixtureCaptureRoute,
   DevDiagnosticsRoute: DevDiagnosticsRoute,
+  ApiIctPaperStateRoute: ApiIctPaperStateRoute,
+  ApiIctPaperStreamRoute: ApiIctPaperStreamRoute,
   ApiPublicHooksMorningBriefRoute: ApiPublicHooksMorningBriefRoute,
   ApiPublicWebhooksRazorpayRoute: ApiPublicWebhooksRazorpayRoute,
 }
