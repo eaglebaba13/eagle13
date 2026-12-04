@@ -127,19 +127,19 @@ class IctPaperEngineTests(unittest.TestCase):
             os.environ,
             {
                 "TELEGRAM_BOT_TOKEN": "dummy-token",
-                "TELEGRAM_CHAT_ID": "-1001",
-                "TELEGRAM_BROADCAST_CHAT_ID": "-1002",
-                "TELEGRAM_CHAT_IDS": "-1001, , -1003, -1002",
+                "TELEGRAM_CHAT_ID": "1369665798",
+                "TELEGRAM_BROADCAST_CHAT_ID": "-1003009556641",
+                "TELEGRAM_CHAT_IDS": "1369665798, , -1003009556641, 1369665798",
                 "TELEGRAM_ENABLED": "true",
             },
             clear=False,
         ):
             ids = resolve_telegram_chat_ids()
-            self.assertEqual(ids, ["-1001", "-1002", "-1003"])
+            self.assertEqual(ids, ["1369665798", "-1003009556641"])
 
             delivered: list[str] = []
 
-            class FakeClient:
+            class FakeClientAllOk:
                 async def __aenter__(self):
                     return self
 
@@ -147,16 +147,33 @@ class IctPaperEngineTests(unittest.TestCase):
                     return False
 
                 async def post(self, _url, json):
-                    if json["chat_id"] == "-1001":
-                        raise RuntimeError("transient error")
                     delivered.append(json["chat_id"])
 
             notifier = TelegramNotifier()
-            with patch("ict_paper_engine.httpx.AsyncClient", return_value=FakeClient()):
+            with patch("ict_paper_engine.httpx.AsyncClient", return_value=FakeClientAllOk()):
                 asyncio.run(notifier.send("test alert"))
 
-            # First chat failure must not block remaining chats
-            self.assertEqual(delivered, ["-1002", "-1003"])
+            self.assertEqual(delivered, ["1369665798", "-1003009556641"])
+
+            delivered_after_failure: list[str] = []
+
+            class FakeClientPartialFailure:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+                async def post(self, _url, json):
+                    if json["chat_id"] == "1369665798":
+                        raise RuntimeError("transient error")
+                    delivered_after_failure.append(json["chat_id"])
+
+            with patch("ict_paper_engine.httpx.AsyncClient", return_value=FakeClientPartialFailure()):
+                asyncio.run(notifier.send("test alert"))
+
+            # First chat failure must not block delivery to the second chat
+            self.assertEqual(delivered_after_failure, ["-1003009556641"])
 
 
 if __name__ == "__main__":
