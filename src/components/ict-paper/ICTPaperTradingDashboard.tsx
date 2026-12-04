@@ -22,6 +22,17 @@ export interface IctPaperTrade {
   readonly rationale: string;
   readonly opened_at: string;
   readonly closed_at: string | null;
+  readonly optionSymbol?: string | null;
+  readonly optionType?: "CE" | "PE" | string | null;
+  readonly strike?: number | null;
+  readonly delta?: number | null;
+  readonly indexAtr?: number | null;
+  readonly indexSlPoints?: number | null;
+  readonly optionEntry?: number | null;
+  readonly optionSl?: number | null;
+  readonly optionTp?: number | null;
+  readonly lots?: number | null;
+  readonly lotSize?: number | null;
 }
 
 export interface IctAssetMetric {
@@ -348,10 +359,17 @@ export function ICTPaperTradingDashboard({
               ) : (
                 visibleTrades.map((t) => (
                   <tr key={t.id} className="hover:bg-white/5">
-                    <td className="px-3 py-2 font-bold text-zinc-100">{t.symbol}</td>
+                    <td className="px-3 py-2 font-bold text-zinc-100">
+                      <div>{t.optionSymbol ?? t.symbol}</div>
+                      {t.optionSymbol && (
+                        <div className="text-[9px] text-zinc-400 font-normal">
+                          Δ{fmtNum(t.delta, 2)} · Idx SL {fmtNum(t.indexSlPoints, 1)}p · {t.lots ?? 1}L ({t.quantity} qty)
+                        </div>
+                      )}
+                    </td>
                     <td className="px-3 py-2">
-                      <span className={t.direction === "LONG" ? "text-emerald-300 font-bold" : "text-rose-300 font-bold"}>
-                        {t.direction}
+                      <span className={t.optionType === "PE" || t.direction === "SHORT" ? "text-rose-300 font-bold" : "text-emerald-300 font-bold"}>
+                        {t.optionType ?? t.direction}
                       </span>{" "}
                       <span className="text-zinc-500">· {t.model}</span>
                     </td>

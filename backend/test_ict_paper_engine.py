@@ -38,10 +38,47 @@ class IctPaperEngineTests(unittest.TestCase):
         setup = detect_ict_fvg_setup("NIFTY50", candles, candles, 24108.0, "NSE Morning")
         self.assertIsNotNone(setup)
         assert setup is not None
-        self.assertEqual(setup["direction"], "LONG")
-        sl_dist = abs(setup["entry_price"] - setup["sl_price"])
-        self.assertGreaterEqual(sl_dist, 15.0)
-        self.assertLessEqual(sl_dist, 25.0)
+        self.assertEqual(setup["option_type"], "CE")
+        self.assertEqual(setup["strike"], 24100)
+        self.assertGreaterEqual(setup["index_sl_points"], 15.0)
+        self.assertLessEqual(setup["index_sl_points"], 25.0)
+
+    def test_nifty_option_buying_sizing_be_and_persistence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "ict_opt.db")
+            eng = IctPaperEngine(db_path=db, initial_balance=100_000.0)
+            base = 1_700_000_000_000
+            kz_dt = datetime(2026, 12, 4, 10, 0, tzinfo=IST)
+
+            # Seed 11 5m-aligned bars, then sweep + bullish FVG
+            async def scenario():
+                for i in range(9):
+                    c = Candle(base + i * 300_000, 24100, 24115, 24095, 24108)
+                    eng.candles_5m["NIFTY50"].append(c)
+                    eng.candles_1m["NIFTY50"].append(c)
+                c1 = Candle(base + 9 * 300_000, 24098, 24102, 24090, 24100)
+                c2 = Candle(base + 10 * 300_000, 24100, 24118, 24098, 24116)
+                c3 = Candle(base + 11 * 300_000, 24114, 24120, 24106, 24112)
+                for c in (c1, c2):
+                    eng.candles_5m["NIFTY50"].append(c)
+                    eng.candles_1m["NIFTY50"].append(c)
+
+                await eng.process_tick("NIFTY50", 24108.0, c3, now=kz_dt, option_ltp=120.0, option_delta=0.50)
+                state = eng.get_state()
+                self.assertEqual(len(state["trades"]), 1)
+                t = state["trades"][0]
+                self.assertEqual(t["optionType"], "CE")
+                self.assertEqual(t["strike"], 24100)
+                self.assertEqual(t["optionEntry"], 120.0)
+                self.assertEqual(t["lotSize"], 25)
+                self.assertGreaterEqual(t["lots"], 1)
+                # 75% target distance triggers Break-Even
+                be_ltp = t["optionEntry"] + 0.80 * (t["optionTp"] - t["optionEntry"])
+                await eng.process_tick("NIFTY50", 24130.0, None, now=kz_dt, option_ltp=be_ltp)
+                self.assertTrue(eng.get_state()["trades"][0]["be_moved"])
+                self.assertEqual(eng.get_state()["trades"][0]["sl_price"], 120.0)
+
+            asyncio.run(scenario())
 
     def test_50pct_risk_cut_and_be_shift_with_sqlite(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import sqlite3
 import time
@@ -94,6 +95,55 @@ class PaperTrade:
     rationale: str
     opened_at: str
     closed_at: Optional[str]
+    # NIFTY50 Option Buying metadata (None for GOLD / BTCUSDT)
+    option_symbol: Optional[str] = None
+    option_type: Optional[str] = None
+    strike: Optional[int] = None
+    delta: Optional[float] = None
+    index_atr: Optional[float] = None
+    index_sl_points: Optional[float] = None
+    option_entry: Optional[float] = None
+    option_sl: Optional[float] = None
+    option_tp: Optional[float] = None
+    lots: Optional[int] = None
+    lot_size: Optional[int] = None
+    index_entry_price: Optional[float] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d.update(
+            {
+                "optionSymbol": self.option_symbol,
+                "optionType": self.option_type,
+                "indexAtr": self.index_atr,
+                "indexSlPoints": self.index_sl_points,
+                "optionEntry": self.option_entry,
+                "optionSl": self.option_sl,
+                "optionTp": self.option_tp,
+                "lotSize": self.lot_size,
+            }
+        )
+        return d
+
+
+def compute_atr_14(candles: List[Candle]) -> float:
+    if len(candles) < 2:
+        return 10.0
+    trs: List[float] = []
+    window = candles[-15:]
+    for i in range(1, len(window)):
+        h, l, prev_c = window[i].high, window[i].low, window[i - 1].close
+        trs.append(max(h - l, abs(h - prev_c), abs(l - prev_c)))
+    return round(sum(trs) / len(trs), 2) if trs else 10.0
+
+
+def select_nifty_option_strike(spot: float, is_bullish: bool) -> tuple[int, str]:
+    atm = int(round(spot / 50.0) * 50)
+    if is_bullish:
+        strike = atm if spot >= atm else atm - 50
+        return strike, "CE"
+    strike = atm if spot <= atm else atm + 50
+    return strike, "PE"
 
 
 def detect_ict_fvg_setup(
@@ -141,11 +191,25 @@ def detect_ict_fvg_setup(
         sl_dist = abs(current_price - sl_price)
         if sl_dist <= 0:
             return None
-        if symbol == "NIFTY50" and (sl_dist < 15.0 or sl_dist > 25.0):
-            if sl_dist > 25.0:
-                return None
-            sl_dist = 15.0
-            sl_price = round(current_price - 15.0, 2)
+        if symbol == "NIFTY50":
+            atr_14 = compute_atr_14(bars)
+            index_sl_points = round(min(25.0, max(15.0, max(sl_dist, 1.5 * atr_14))), 2)
+            strike, opt_type = select_nifty_option_strike(current_price, True)
+            return {
+                "symbol": symbol,
+                "model": "ICT Model 12 (Sweep + FVG CE)",
+                "direction": "LONG",
+                "entry_price": round(current_price, 2),
+                "sl_price": round(current_price - index_sl_points, 2),
+                "tp_price": round(current_price + index_sl_points * 2.0, 2),
+                "index_atr": atr_14,
+                "index_sl_points": index_sl_points,
+                "strike": strike,
+                "option_type": opt_type,
+                "option_symbol": f"NIFTY {strike} {opt_type}",
+                "kill_zone": kill_zone,
+                "rationale": f"Swept low {prior_low:.2f} -> Bullish FVG [{c1.high:.2f}, {c3.low:.2f}] -> Buy {strike} CE",
+            }
         tp_price = round(current_price + sl_dist * 2.5, 2)
         return {
             "symbol": symbol,
@@ -166,11 +230,25 @@ def detect_ict_fvg_setup(
         sl_dist = abs(sl_price - current_price)
         if sl_dist <= 0:
             return None
-        if symbol == "NIFTY50" and (sl_dist < 15.0 or sl_dist > 25.0):
-            if sl_dist > 25.0:
-                return None
-            sl_dist = 15.0
-            sl_price = round(current_price + 15.0, 2)
+        if symbol == "NIFTY50":
+            atr_14 = compute_atr_14(bars)
+            index_sl_points = round(min(25.0, max(15.0, max(sl_dist, 1.5 * atr_14))), 2)
+            strike, opt_type = select_nifty_option_strike(current_price, False)
+            return {
+                "symbol": symbol,
+                "model": "ICT Model 13 (Sweep + FVG PE)",
+                "direction": "LONG",
+                "entry_price": round(current_price, 2),
+                "sl_price": round(current_price + index_sl_points, 2),
+                "tp_price": round(current_price - index_sl_points * 2.0, 2),
+                "index_atr": atr_14,
+                "index_sl_points": index_sl_points,
+                "strike": strike,
+                "option_type": opt_type,
+                "option_symbol": f"NIFTY {strike} {opt_type}",
+                "kill_zone": kill_zone,
+                "rationale": f"Swept high {prior_high:.2f} -> Bearish FVG [{c3.high:.2f}, {c1.low:.2f}] -> Buy {strike} PE",
+            }
         tp_price = round(current_price - sl_dist * 2.5, 2)
         return {
             "symbol": symbol,
@@ -277,7 +355,19 @@ class IctPaperEngine:
                     kill_zone TEXT NOT NULL,
                     rationale TEXT NOT NULL,
                     opened_at TEXT NOT NULL,
-                    closed_at TEXT
+                    closed_at TEXT,
+                    option_symbol TEXT,
+                    option_type TEXT,
+                    strike INTEGER,
+                    delta REAL,
+                    index_atr REAL,
+                    index_sl_points REAL,
+                    option_entry REAL,
+                    option_sl REAL,
+                    option_tp REAL,
+                    lots INTEGER,
+                    lot_size INTEGER,
+                    index_entry_price REAL
                 );
                 CREATE TABLE IF NOT EXISTS equity_history (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -287,6 +377,24 @@ class IctPaperEngine:
                 );
                 """
             )
+            for col_def in (
+                "option_symbol TEXT",
+                "option_type TEXT",
+                "strike INTEGER",
+                "delta REAL",
+                "index_atr REAL",
+                "index_sl_points REAL",
+                "option_entry REAL",
+                "option_sl REAL",
+                "option_tp REAL",
+                "lots INTEGER",
+                "lot_size INTEGER",
+                "index_entry_price REAL",
+            ):
+                try:
+                    conn.execute(f"ALTER TABLE trades ADD COLUMN {col_def}")
+                except sqlite3.OperationalError:
+                    pass
 
     def _load_state(self) -> None:
         with self._conn() as conn:
@@ -329,6 +437,18 @@ class IctPaperEngine:
                     rationale=r["rationale"],
                     opened_at=r["opened_at"],
                     closed_at=r["closed_at"],
+                    option_symbol=r["option_symbol"],
+                    option_type=r["option_type"],
+                    strike=int(r["strike"]) if r["strike"] is not None else None,
+                    delta=float(r["delta"]) if r["delta"] is not None else None,
+                    index_atr=float(r["index_atr"]) if r["index_atr"] is not None else None,
+                    index_sl_points=float(r["index_sl_points"]) if r["index_sl_points"] is not None else None,
+                    option_entry=float(r["option_entry"]) if r["option_entry"] is not None else None,
+                    option_sl=float(r["option_sl"]) if r["option_sl"] is not None else None,
+                    option_tp=float(r["option_tp"]) if r["option_tp"] is not None else None,
+                    lots=int(r["lots"]) if r["lots"] is not None else None,
+                    lot_size=int(r["lot_size"]) if r["lot_size"] is not None else None,
+                    index_entry_price=float(r["index_entry_price"]) if r["index_entry_price"] is not None else None,
                 )
                 for r in trade_rows
             ]
@@ -368,10 +488,11 @@ class IctPaperEngine:
         with self._conn() as conn:
             conn.execute(
                 """
-                INSERT INTO trades (id, symbol, model, direction, entry_price, sl_price, initial_sl_price, tp_price, risk_pct, risk_amount, quantity, status, be_moved, exit_price, exit_reason, pnl, kill_zone, rationale, opened_at, closed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO trades (id, symbol, model, direction, entry_price, sl_price, initial_sl_price, tp_price, risk_pct, risk_amount, quantity, status, be_moved, exit_price, exit_reason, pnl, kill_zone, rationale, opened_at, closed_at, option_symbol, option_type, strike, delta, index_atr, index_sl_points, option_entry, option_sl, option_tp, lots, lot_size, index_entry_price)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                   sl_price=excluded.sl_price,
+                  option_sl=excluded.option_sl,
                   status=excluded.status,
                   be_moved=excluded.be_moved,
                   exit_price=excluded.exit_price,
@@ -384,6 +505,9 @@ class IctPaperEngine:
                     t.initial_sl_price, t.tp_price, t.risk_pct, t.risk_amount, t.quantity,
                     t.status, int(t.be_moved), t.exit_price, t.exit_reason, t.pnl,
                     t.kill_zone, t.rationale, t.opened_at, t.closed_at,
+                    t.option_symbol, t.option_type, t.strike, t.delta, t.index_atr,
+                    t.index_sl_points, t.option_entry, t.option_sl, t.option_tp,
+                    t.lots, t.lot_size, t.index_entry_price,
                 ),
             )
             self._save_account_locked(conn)
@@ -401,9 +525,12 @@ class IctPaperEngine:
         for t in self.trades:
             if t.status != "OPEN":
                 continue
-            px = self.prices.get(t.symbol) or t.entry_price
-            diff = (px - t.entry_price) if t.direction == "LONG" else (t.entry_price - px)
-            total += diff * t.quantity
+            if t.symbol == "NIFTY50" and t.option_entry is not None:
+                total += t.pnl
+            else:
+                px = self.prices.get(t.symbol) or t.entry_price
+                diff = (px - t.entry_price) if t.direction == "LONG" else (t.entry_price - px)
+                total += diff * t.quantity
         return round(total, 2)
 
     def apply_risk_governor(self, pnl: float) -> None:
@@ -435,7 +562,15 @@ class IctPaperEngine:
                 self.risk_cut_active = True
                 self.current_risk_pct = 0.5
 
-    async def process_tick(self, symbol: str, price: float, candle: Optional[Candle] = None, now: Optional[datetime] = None) -> None:
+    async def process_tick(
+        self,
+        symbol: str,
+        price: float,
+        candle: Optional[Candle] = None,
+        now: Optional[datetime] = None,
+        option_ltp: Optional[float] = None,
+        option_delta: Optional[float] = None,
+    ) -> None:
         alerts: List[str] = []
         async with self._lock:
             self.prices[symbol] = price
@@ -470,19 +605,32 @@ class IctPaperEngine:
             for idx, t in enumerate(self.trades):
                 if t.symbol != symbol or t.status != "OPEN":
                     continue
+                if t.symbol == "NIFTY50" and t.option_entry is not None:
+                    if option_ltp is not None:
+                        eval_px = float(option_ltp)
+                    else:
+                        signed_delta = abs(t.delta or 0.50) * (1.0 if t.option_type == "CE" else -1.0)
+                        base_spot = t.index_entry_price if t.index_entry_price is not None else price
+                        eval_px = max(0.5, round(t.option_entry + (price - base_spot) * signed_delta, 2))
+                else:
+                    eval_px = price
+
                 is_long = t.direction == "LONG"
                 target_dist = abs(t.tp_price - t.entry_price)
-                fav_move = (price - t.entry_price) if is_long else (t.entry_price - price)
+                fav_move = (eval_px - t.entry_price) if is_long else (t.entry_price - eval_px)
 
                 # Break-even at 75% target distance
                 if not t.be_moved and target_dist > 0 and fav_move >= 0.75 * target_dist:
                     t.be_moved = True
                     t.sl_price = t.entry_price
+                    if t.option_sl is not None and t.option_entry is not None:
+                        t.option_sl = t.option_entry
                     self._upsert_trade(t)
-                    alerts.append(f"🛡️ <b>BE SHIFT</b> {t.symbol} {t.direction} @ {t.entry_price:.2f} (75% target reached)")
+                    tag = t.option_symbol or f"{t.symbol} {t.direction}"
+                    alerts.append(f"🛡️ <b>BE SHIFT</b> {tag} @ {t.entry_price:.2f} (75% target reached)")
 
-                hit_tp = price >= t.tp_price if is_long else price <= t.tp_price
-                hit_sl = price <= t.sl_price if is_long else price >= t.sl_price
+                hit_tp = eval_px >= t.tp_price if is_long else eval_px <= t.tp_price
+                hit_sl = eval_px <= t.sl_price if is_long else eval_px >= t.sl_price
 
                 if hit_tp or hit_sl:
                     exit_px = t.tp_price if hit_tp else t.sl_price
@@ -497,8 +645,9 @@ class IctPaperEngine:
                     self.apply_risk_governor(pnl)
                     self._upsert_trade(t)
                     self.trades[idx] = t
+                    tag = t.option_symbol or f"{t.symbol} {t.direction}"
                     alerts.append(
-                        f"{'✅' if pnl >= 0 else '❌'} <b>{t.exit_reason}</b> {t.symbol} {t.direction} @ {exit_px:.2f} | PnL: {pnl:+.2f} | Next Risk: {self.current_risk_pct:.2f}%"
+                        f"{'✅' if pnl >= 0 else '❌'} <b>{t.exit_reason}</b> {tag} @ {exit_px:.2f} | PnL: {pnl:+.2f} | Next Risk: {self.current_risk_pct:.2f}%"
                     )
                 else:
                     t.pnl = round(fav_move * t.quantity, 2)
@@ -510,36 +659,91 @@ class IctPaperEngine:
                 setup = detect_ict_fvg_setup(symbol, self.candles_1m[symbol], self.candles_5m[symbol], price, kz_label)
                 if setup:
                     risk_amt = round(self.realized_balance * (self.current_risk_pct / 100.0), 2)
-                    sl_dist = max(0.01, abs(setup["entry_price"] - setup["sl_price"]))
-                    qty = round(risk_amt / sl_dist, 4)
-                    trade = PaperTrade(
-                        id=f"ict-{symbol}-{uuid.uuid4().hex[:8]}",
-                        symbol=symbol,
-                        model=setup["model"],
-                        direction=setup["direction"],
-                        entry_price=setup["entry_price"],
-                        sl_price=setup["sl_price"],
-                        initial_sl_price=setup["sl_price"],
-                        tp_price=setup["tp_price"],
-                        risk_pct=self.current_risk_pct,
-                        risk_amount=risk_amt,
-                        quantity=qty,
-                        status="OPEN",
-                        be_moved=False,
-                        exit_price=None,
-                        exit_reason=None,
-                        pnl=0.0,
-                        kill_zone=kz_label,
-                        rationale=setup["rationale"],
-                        opened_at=(now or now_ist()).isoformat(),
-                        closed_at=None,
-                    )
-                    self.trades.insert(0, trade)
-                    self.trades = self.trades[:200]
-                    self._upsert_trade(trade)
-                    alerts.append(
-                        f"⚡ <b>NEW ICT FVG</b> {trade.symbol} {trade.direction} @ {trade.entry_price:.2f} | SL {trade.sl_price:.2f} | TP {trade.tp_price:.2f} | Risk {trade.risk_pct:.2f}%"
-                    )
+                    trade: Optional[PaperTrade] = None
+
+                    if symbol == "NIFTY50":
+                        delta = abs(float(option_delta)) if option_delta is not None else 0.50
+                        opt_entry = (
+                            round(float(option_ltp), 2)
+                            if option_ltp is not None and option_ltp > 0
+                            else max(50.0, round(setup["index_atr"] * 4.5, 2))
+                        )
+                        opt_sl_pts = round(setup["index_sl_points"] * delta, 2)
+                        opt_sl = round(max(1.0, opt_entry - opt_sl_pts), 2)
+                        opt_tp = round(opt_entry + (opt_sl_pts * 2.0), 2)
+                        lot_size = 25
+                        lots = math.floor((self.realized_balance * (self.current_risk_pct / 100.0)) / (max(0.01, opt_sl_pts) * lot_size))
+                        if lots >= 1:
+                            trade = PaperTrade(
+                                id=f"ict-{symbol}-{uuid.uuid4().hex[:8]}",
+                                symbol=symbol,
+                                model=setup["model"],
+                                direction="LONG",
+                                entry_price=opt_entry,
+                                sl_price=opt_sl,
+                                initial_sl_price=opt_sl,
+                                tp_price=opt_tp,
+                                risk_pct=self.current_risk_pct,
+                                risk_amount=round(lots * lot_size * opt_sl_pts, 2),
+                                quantity=float(lots * lot_size),
+                                status="OPEN",
+                                be_moved=False,
+                                exit_price=None,
+                                exit_reason=None,
+                                pnl=0.0,
+                                kill_zone=kz_label,
+                                rationale=setup["rationale"],
+                                opened_at=(now or now_ist()).isoformat(),
+                                closed_at=None,
+                                option_symbol=setup["option_symbol"],
+                                option_type=setup["option_type"],
+                                strike=setup["strike"],
+                                delta=round(delta, 2),
+                                index_atr=setup["index_atr"],
+                                index_sl_points=setup["index_sl_points"],
+                                option_entry=opt_entry,
+                                option_sl=opt_sl,
+                                option_tp=opt_tp,
+                                lots=lots,
+                                lot_size=lot_size,
+                                index_entry_price=setup["entry_price"],
+                            )
+                            alerts.append(
+                                f"⚡ <b>NEW ICT OPTION</b> {trade.option_symbol} ({lots}L={lots * lot_size}) @ ₹{opt_entry:.2f} | SL ₹{opt_sl:.2f} (Idx {setup['index_sl_points']}p, Δ{delta:.2f}) | TP ₹{opt_tp:.2f} | Risk {trade.risk_pct:.2f}%"
+                            )
+                    else:
+                        sl_dist = max(0.01, abs(setup["entry_price"] - setup["sl_price"]))
+                        qty = round(risk_amt / sl_dist, 4)
+                        trade = PaperTrade(
+                            id=f"ict-{symbol}-{uuid.uuid4().hex[:8]}",
+                            symbol=symbol,
+                            model=setup["model"],
+                            direction=setup["direction"],
+                            entry_price=setup["entry_price"],
+                            sl_price=setup["sl_price"],
+                            initial_sl_price=setup["sl_price"],
+                            tp_price=setup["tp_price"],
+                            risk_pct=self.current_risk_pct,
+                            risk_amount=risk_amt,
+                            quantity=qty,
+                            status="OPEN",
+                            be_moved=False,
+                            exit_price=None,
+                            exit_reason=None,
+                            pnl=0.0,
+                            kill_zone=kz_label,
+                            rationale=setup["rationale"],
+                            opened_at=(now or now_ist()).isoformat(),
+                            closed_at=None,
+                        )
+                        alerts.append(
+                            f"⚡ <b>NEW ICT FVG</b> {trade.symbol} {trade.direction} @ {trade.entry_price:.2f} | SL {trade.sl_price:.2f} | TP {trade.tp_price:.2f} | Risk {trade.risk_pct:.2f}%"
+                        )
+
+                    if trade is not None:
+                        self.trades.insert(0, trade)
+                        self.trades = self.trades[:200]
+                        self._upsert_trade(trade)
 
         for msg in alerts:
             await self.notifier.send(msg)
@@ -583,7 +787,7 @@ class IctPaperEngine:
             "recoveredAmount": round(self.recovered_amount, 2),
             "consecutiveWins": self.consecutive_wins,
             "winRatePct": round((wins_all / (wins_all + losses_all)) * 100, 1) if (wins_all + losses_all) > 0 else 0.0,
-            "trades": [asdict(t) for t in self.trades],
+            "trades": [t.to_dict() for t in self.trades],
             "equityHistory": self.equity_history,
             "perAsset": per_asset,
             "updatedAt": dt.isoformat(),
