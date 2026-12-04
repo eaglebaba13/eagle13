@@ -40,14 +40,30 @@ def now_ist() -> datetime:
     return datetime.now(IST)
 
 
+def _as_ist(dt: Optional[datetime] = None) -> datetime:
+    if dt is None:
+        return now_ist()
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=IST)
+    return dt.astimezone(IST)
+
+
+def is_nse_market_open(dt: Optional[datetime] = None) -> bool:
+    ist_dt = _as_ist(dt)
+    mins = ist_dt.hour * 60 + ist_dt.minute
+    return ist_dt.weekday() < 5 and (9 * 60 + 15 <= mins <= 15 * 60 + 30)
+
+
 def is_in_kill_zone(symbol: str, dt: Optional[datetime] = None) -> tuple[bool, str]:
-    dt = dt or now_ist()
+    dt = _as_ist(dt)
     mins = dt.hour * 60 + dt.minute
     wd = dt.weekday()  # 0=Mon .. 6=Sun
 
     if symbol == "NIFTY50":
         if wd >= 5:
             return False, "NSE Weekend Closed"
+        if not is_nse_market_open(dt):
+            return False, "NSE Market Closed"
         if 9 * 60 + 15 <= mins <= 11 * 60 + 30:
             return True, "NSE Morning Kill Zone (09:15-11:30 IST)"
         if 13 * 60 + 30 <= mins <= 15 * 60:
@@ -594,6 +610,11 @@ class IctPaperEngine:
         option_delta: Optional[float] = None,
     ) -> None:
         alerts: List[str] = []
+        tick_dt = _as_ist(now)
+        if symbol == "NIFTY50" and (
+            self.feed_status.get("NIFTY50") == "MARKET_CLOSED" or not is_nse_market_open(tick_dt)
+        ):
+            return
         async with self._lock:
             self.prices[symbol] = price
             if candle is not None:
@@ -868,7 +889,7 @@ class IctPaperEngine:
             try:
                 token = (os.environ.get("UPSTOX_ACCESS_TOKEN") or os.environ.get("UPSTOX_ANALYTICS_TOKEN") or "").strip()
                 dt = now_ist()
-                in_nse = dt.weekday() < 5 and (9 * 60 + 15 <= dt.hour * 60 + dt.minute <= 15 * 60 + 30)
+                in_nse = is_nse_market_open(dt)
                 if not token:
                     self.feed_status["NIFTY50"] = "TOKEN_UNSET"
                 elif not in_nse:

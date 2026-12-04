@@ -12,6 +12,7 @@ from ict_paper_engine import (
     TelegramNotifier,
     detect_ict_fvg_setup,
     is_in_kill_zone,
+    is_nse_market_open,
     resolve_telegram_chat_ids,
 )
 
@@ -174,6 +175,66 @@ class IctPaperEngineTests(unittest.TestCase):
 
             # First chat failure must not block delivery to the second chat
             self.assertEqual(delivered_after_failure, ["-1003009556641"])
+
+    def test_nifty_blocked_outside_nse_hours_and_when_market_closed(self):
+        self.assertTrue(is_nse_market_open(datetime(2026, 12, 4, 9, 15, tzinfo=IST)))
+        self.assertTrue(is_nse_market_open(datetime(2026, 12, 4, 15, 30, tzinfo=IST)))
+        self.assertFalse(is_nse_market_open(datetime(2026, 12, 4, 15, 31, tzinfo=IST)))
+        self.assertFalse(is_nse_market_open(datetime(2026, 12, 5, 10, 0, tzinfo=IST)))  # Saturday
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "ict_closed.db")
+            eng = IctPaperEngine(db_path=db, initial_balance=100_000.0)
+            base = 1_700_000_000_000
+            after_hours = datetime(2026, 12, 4, 16, 0, tzinfo=IST)
+            open_hours = datetime(2026, 12, 4, 10, 0, tzinfo=IST)
+            sent_alerts: list[str] = []
+
+            async def fake_send(msg: str) -> None:
+                sent_alerts.append(msg)
+
+            async def scenario():
+                for i in range(9):
+                    c = Candle(base + i * 300_000, 24100, 24115, 24095, 24108)
+                    eng.candles_5m["NIFTY50"].append(c)
+                    eng.candles_1m["NIFTY50"].append(c)
+                c1 = Candle(base + 9 * 300_000, 24098, 24102, 24090, 24100)
+                c2 = Candle(base + 10 * 300_000, 24100, 24118, 24098, 24116)
+                c3 = Candle(base + 11 * 300_000, 24114, 24120, 24106, 24112)
+                for c in (c1, c2):
+                    eng.candles_5m["NIFTY50"].append(c)
+                    eng.candles_1m["NIFTY50"].append(c)
+
+                with patch.object(eng.notifier, "send", side_effect=fake_send):
+                    # 1. Outside 09:15-15:30 IST: no trade should open
+                    await eng.process_tick("NIFTY50", 24108.0, c3, now=after_hours, option_ltp=120.0, option_delta=0.50)
+                    self.assertEqual(len(eng.get_state()["trades"]), 0)
+                    self.assertEqual(sent_alerts, [])
+
+                    # 2. feedStatus == MARKET_CLOSED even with open timestamp: no trade should open
+                    eng.feed_status["NIFTY50"] = "MARKET_CLOSED"
+                    await eng.process_tick("NIFTY50", 24108.0, c3, now=open_hours, option_ltp=120.0, option_delta=0.50)
+                    self.assertEqual(len(eng.get_state()["trades"]), 0)
+                    self.assertEqual(sent_alerts, [])
+
+                    # 3. Open during NSE hours, then verify BE SHIFT is blocked after close & when MARKET_CLOSED
+                    eng.feed_status["NIFTY50"] = "LIVE_UPSTOX"
+                    await eng.process_tick("NIFTY50", 24108.0, c3, now=open_hours, option_ltp=120.0, option_delta=0.50)
+                    self.assertEqual(len(eng.get_state()["trades"]), 1)
+                    t = eng.get_state()["trades"][0]
+                    be_ltp = t["optionEntry"] + 0.80 * (t["optionTp"] - t["optionEntry"])
+                    sent_alerts.clear()
+
+                    await eng.process_tick("NIFTY50", 24130.0, None, now=after_hours, option_ltp=be_ltp)
+                    self.assertFalse(eng.get_state()["trades"][0]["be_moved"])
+                    self.assertEqual(sent_alerts, [])
+
+                    eng.feed_status["NIFTY50"] = "MARKET_CLOSED"
+                    await eng.process_tick("NIFTY50", 24130.0, None, now=open_hours, option_ltp=be_ltp)
+                    self.assertFalse(eng.get_state()["trades"][0]["be_moved"])
+                    self.assertEqual(sent_alerts, [])
+
+            asyncio.run(scenario())
 
 
 if __name__ == "__main__":
