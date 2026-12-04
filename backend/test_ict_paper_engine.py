@@ -10,6 +10,7 @@ from ict_paper_engine import (
     Candle,
     IctPaperEngine,
     TelegramNotifier,
+    WhatsAppGroupNotifier,
     detect_ict_fvg_setup,
     is_in_kill_zone,
     is_nse_market_open,
@@ -235,6 +236,75 @@ class IctPaperEngineTests(unittest.TestCase):
                     self.assertEqual(sent_alerts, [])
 
             asyncio.run(scenario())
+
+    def test_whatsapp_group_delivery_and_telegram_isolation(self):
+        with patch.dict(
+            os.environ,
+            {
+                "TELEGRAM_BOT_TOKEN": "dummy-token",
+                "TELEGRAM_CHAT_ID": "1369665798",
+                "TELEGRAM_BROADCAST_CHAT_ID": "-1003009556641",
+                "TELEGRAM_ENABLED": "true",
+                "WHATSAPP_GROUP_ENABLED": "true",
+                "WHATSAPP_GROUP_WEBHOOK_URL": "https://example.invalid/whatsapp/send",
+                "WHATSAPP_GROUP_JID": "120363000000000000@g.us",
+            },
+            clear=False,
+        ):
+            wa_payloads: list[dict] = []
+
+            class FakeWaClient:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+                async def post(self, url, json):
+                    wa_payloads.append({"url": url, "json": json})
+
+            wa_notifier = WhatsAppGroupNotifier()
+            with patch("ict_paper_engine.httpx.AsyncClient", return_value=FakeWaClient()):
+                asyncio.run(wa_notifier.send("ICT alert payload"))
+
+            self.assertEqual(
+                wa_payloads,
+                [
+                    {
+                        "url": "https://example.invalid/whatsapp/send",
+                        "json": {
+                            "groupJid": "120363000000000000@g.us",
+                            "message": "ICT alert payload",
+                        },
+                    }
+                ],
+            )
+
+            # Failure isolation: WhatsApp error must not raise or block Telegram delivery
+            tg_delivered: list[str] = []
+
+            class FakeIsolationClient:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+                async def post(self, url, json):
+                    if "whatsapp" in url:
+                        raise TimeoutError("whatsapp webhook timeout")
+                    tg_delivered.append(json["chat_id"])
+
+            tg_notifier = TelegramNotifier()
+
+            async def dispatch_both():
+                await wa_notifier.send("ICT alert payload")
+                await tg_notifier.send("ICT alert payload")
+
+            with patch("ict_paper_engine.httpx.AsyncClient", return_value=FakeIsolationClient()):
+                asyncio.run(dispatch_both())
+
+            self.assertEqual(tg_delivered, ["1369665798", "-1003009556641"])
 
 
 if __name__ == "__main__":

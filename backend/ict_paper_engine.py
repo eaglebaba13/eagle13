@@ -319,6 +319,25 @@ class TelegramNotifier:
             logger.warning("Telegram client initialization failed: %s", type(exc).__name__)
 
 
+class WhatsAppGroupNotifier:
+    def __init__(self) -> None:
+        self.enabled = os.environ.get("WHATSAPP_GROUP_ENABLED", "false").lower() in ("1", "true", "yes")
+        self.webhook_url = os.environ.get("WHATSAPP_GROUP_WEBHOOK_URL", "").strip()
+        self.group_jid = os.environ.get("WHATSAPP_GROUP_JID", "").strip()
+
+    async def send(self, text: str) -> None:
+        if not self.enabled or not self.webhook_url or not self.group_jid:
+            return
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                await client.post(
+                    self.webhook_url,
+                    json={"groupJid": self.group_jid, "message": text},
+                )
+        except Exception as exc:
+            logger.warning("WhatsApp group alert dispatch failed: %s", type(exc).__name__)
+
+
 class GoldFeedAdapter:
     """Adapter slot for XAU/MCX data; defaults to 24/7 Binance PAXGUSDT spot-gold proxy."""
 
@@ -347,6 +366,7 @@ class IctPaperEngine:
         self.equity_history: List[Dict[str, Any]] = []
         self.listeners: List[asyncio.Queue[str]] = []
         self.notifier = TelegramNotifier()
+        self.whatsapp_notifier = WhatsAppGroupNotifier()
         self._lock = asyncio.Lock()
         self._running = False
         self._tasks: List[asyncio.Task[Any]] = []
@@ -790,6 +810,7 @@ class IctPaperEngine:
 
         for msg in alerts:
             await self.notifier.send(msg)
+            await self.whatsapp_notifier.send(msg)
         await self._broadcast()
 
     def get_state(self) -> Dict[str, Any]:
