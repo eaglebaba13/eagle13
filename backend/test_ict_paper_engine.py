@@ -13,6 +13,7 @@ from ict_paper_engine import (
     WhatsAppGroupNotifier,
     detect_ict_fvg_setup,
     is_in_kill_zone,
+    is_in_silver_bullet_window,
     is_nse_market_open,
     resolve_telegram_chat_ids,
 )
@@ -305,6 +306,85 @@ class IctPaperEngineTests(unittest.TestCase):
                 asyncio.run(dispatch_both())
 
             self.assertEqual(tg_delivered, ["1369665798", "-1003009556641"])
+
+    def test_multi_model_ict_detectors_model11_silver_bullet_unicorn_and_model12_13(self):
+        base = 1_700_000_000_000
+
+        # 1. Model 11 (Sweep + MSS) WITHOUT an FVG (c3.low <= c1.high so no FVG)
+        m11_bars = [
+            Candle(base + i * 300_000, 95000, 95080, 94950, 95020)
+            for i in range(9)
+        ]
+        # Sweep prior_low (94950 -> 94900), then MSS closes above swing_high (95080) without FVG
+        m11_bars.append(Candle(base + 9 * 300_000, 94980, 95040, 94900, 95010))
+        m11_bars.append(Candle(base + 10 * 300_000, 95010, 95070, 94960, 95030))
+        m11_bars.append(Candle(base + 11 * 300_000, 95020, 95140, 95000, 95120))  # c3.low 95000 <= c1.high 95040 (no FVG)
+        m11_setup = detect_ict_fvg_setup("BTCUSDT", m11_bars, m11_bars, 95120.0, "NY Kill Zone")
+        self.assertIsNotNone(m11_setup)
+        assert m11_setup is not None
+        self.assertEqual(m11_setup["model"], "ICT Model 11 (Sweep + MSS)")
+        self.assertEqual(m11_setup["direction"], "LONG")
+
+        # NIFTY50 Model 11 PE variant (bearish sweep high -> MSS close below swing_low, no FVG)
+        n11_bars = [
+            Candle(base + i * 300_000, 24100, 24120, 24080, 24105)
+            for i in range(9)
+        ]
+        n11_bars.append(Candle(base + 9 * 300_000, 24105, 24140, 24090, 24110))
+        n11_bars.append(Candle(base + 10 * 300_000, 24110, 24125, 24085, 24095))
+        n11_bars.append(Candle(base + 11 * 300_000, 24100, 24110, 24060, 24070))  # c3.high 24110 >= c1.low 24090 (no FVG)
+        n11_setup = detect_ict_fvg_setup("NIFTY50", n11_bars, n11_bars, 24070.0, "NSE Morning")
+        self.assertIsNotNone(n11_setup)
+        assert n11_setup is not None
+        self.assertEqual(n11_setup["model"], "ICT Model 11 (Sweep + MSS PE)")
+        self.assertEqual(n11_setup["option_type"], "PE")
+        self.assertGreaterEqual(n11_setup["index_sl_points"], 15.0)
+        self.assertLessEqual(n11_setup["index_sl_points"], 25.0)
+
+        # 2. Silver Bullet (Time-Window FVG) vs Model 12/13 outside SB window
+        sb_bars = [
+            Candle(base + i * 300_000, 24100, 24115, 24095, 24108)
+            for i in range(9)
+        ]
+        sb_bars.append(Candle(base + 9 * 300_000, 24098, 24102, 24090, 24100))
+        sb_bars.append(Candle(base + 10 * 300_000, 24100, 24118, 24098, 24116))
+        sb_bars.append(Candle(base + 11 * 300_000, 24114, 24120, 24106, 24112))
+
+        nifty_sb_dt = datetime(2026, 12, 4, 10, 30, tzinfo=IST)
+        nifty_non_sb_dt = datetime(2026, 12, 4, 9, 30, tzinfo=IST)
+        self.assertTrue(is_in_silver_bullet_window("NIFTY50", nifty_sb_dt)[0])
+        self.assertFalse(is_in_silver_bullet_window("NIFTY50", nifty_non_sb_dt)[0])
+        self.assertTrue(is_in_silver_bullet_window("GOLD", datetime(2026, 12, 4, 14, 0, tzinfo=IST))[0])
+        self.assertTrue(is_in_silver_bullet_window("BTCUSDT", datetime(2026, 12, 4, 20, 0, tzinfo=IST))[0])
+
+        sb_setup = detect_ict_fvg_setup("NIFTY50", sb_bars, sb_bars, 24108.0, "NSE Morning", now=nifty_sb_dt)
+        self.assertIsNotNone(sb_setup)
+        assert sb_setup is not None
+        self.assertEqual(sb_setup["model"], "ICT Silver Bullet (Time-Window FVG CE)")
+        self.assertEqual(sb_setup["option_type"], "CE")
+
+        m12_setup = detect_ict_fvg_setup("NIFTY50", sb_bars, sb_bars, 24108.0, "NSE Morning", now=nifty_non_sb_dt)
+        self.assertIsNotNone(m12_setup)
+        assert m12_setup is not None
+        self.assertEqual(m12_setup["model"], "ICT Model 12 (Sweep + FVG CE)")
+
+        # 3. ICT Unicorn (Breaker + FVG overlapping after sweep)
+        uni_bars = [
+            Candle(base + i * 300_000, 24100, 24115, 24095, 24108)
+            for i in range(8)
+        ]
+        # Bearish breaker block [24096, 24110], then sweep low 24088, impulsive break > 24110, FVG [24102, 24106] overlaps breaker
+        uni_bars.append(Candle(base + 8 * 300_000, 24108, 24110, 24096, 24098))   # breaker (bearish)
+        uni_bars.append(Candle(base + 9 * 300_000, 24098, 24102, 24088, 24100))   # c1 sweeps low 24095
+        uni_bars.append(Candle(base + 10 * 300_000, 24100, 24122, 24098, 24120))  # c2 breaks breaker.high 24110
+        uni_bars.append(Candle(base + 11 * 300_000, 24118, 24125, 24106, 24115))  # c3.low 24106 > c1.high 24102 -> FVG [24102, 24106]
+        uni_setup = detect_ict_fvg_setup("NIFTY50", uni_bars, uni_bars, 24115.0, "NSE Morning")
+        self.assertIsNotNone(uni_setup)
+        assert uni_setup is not None
+        self.assertEqual(uni_setup["model"], "ICT Unicorn (Breaker + FVG CE)")
+        self.assertEqual(uni_setup["option_type"], "CE")
+        self.assertGreaterEqual(uni_setup["index_sl_points"], 15.0)
+        self.assertLessEqual(uni_setup["index_sl_points"], 25.0)
 
 
 if __name__ == "__main__":

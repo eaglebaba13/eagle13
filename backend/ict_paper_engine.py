@@ -54,6 +54,25 @@ def is_nse_market_open(dt: Optional[datetime] = None) -> bool:
     return ist_dt.weekday() < 5 and (9 * 60 + 15 <= mins <= 15 * 60 + 30)
 
 
+def is_in_silver_bullet_window(symbol: str, dt: Optional[datetime] = None) -> tuple[bool, str]:
+    ist_dt = _as_ist(dt)
+    mins = ist_dt.hour * 60 + ist_dt.minute
+    if symbol == "NIFTY50":
+        if not is_nse_market_open(ist_dt):
+            return False, ""
+        if 10 * 60 <= mins <= 11 * 60:
+            return True, "NIFTY Morning Silver Bullet (10:00-11:00 IST)"
+        if 14 * 60 + 30 <= mins <= 15 * 60 + 30:
+            return True, "NIFTY Afternoon Silver Bullet (14:30-15:30 IST)"
+        return False, ""
+
+    if 13 * 60 + 30 <= mins <= 14 * 60 + 30:
+        return True, "London Silver Bullet (13:30-14:30 IST)"
+    if 19 * 60 + 30 <= mins <= 20 * 60 + 30:
+        return True, "NY AM Silver Bullet (19:30-20:30 IST)"
+    return False, ""
+
+
 def is_in_kill_zone(symbol: str, dt: Optional[datetime] = None) -> tuple[bool, str]:
     dt = _as_ist(dt)
     mins = dt.hour * 60 + dt.minute
@@ -162,19 +181,172 @@ def select_nifty_option_strike(spot: float, is_bullish: bool) -> tuple[int, str]
     return strike, "PE"
 
 
+def _build_setup_result(
+    symbol: str,
+    model_base: str,
+    is_bullish: bool,
+    current_price: float,
+    raw_sl_price: float,
+    bars: List[Candle],
+    kill_zone: str,
+    rationale: str,
+) -> Optional[Dict[str, Any]]:
+    sl_dist = abs(current_price - raw_sl_price)
+    if sl_dist <= 0:
+        return None
+    if symbol == "NIFTY50":
+        atr_14 = compute_atr_14(bars)
+        index_sl_points = round(min(25.0, max(15.0, max(sl_dist, 1.5 * atr_14))), 2)
+        strike, opt_type = select_nifty_option_strike(current_price, is_bullish)
+        model_name = f"{model_base[:-1]} {opt_type})" if model_base.endswith(")") else f"{model_base} {opt_type}"
+        return {
+            "symbol": symbol,
+            "model": model_name,
+            "direction": "LONG",
+            "entry_price": round(current_price, 2),
+            "sl_price": round(current_price - index_sl_points if is_bullish else current_price + index_sl_points, 2),
+            "tp_price": round(current_price + index_sl_points * 2.0 if is_bullish else current_price - index_sl_points * 2.0, 2),
+            "index_atr": atr_14,
+            "index_sl_points": index_sl_points,
+            "strike": strike,
+            "option_type": opt_type,
+            "option_symbol": f"NIFTY {strike} {opt_type}",
+            "kill_zone": kill_zone,
+            "rationale": f"{rationale} -> Buy {strike} {opt_type}",
+        }
+    tp_price = round(current_price + sl_dist * 2.5 if is_bullish else current_price - sl_dist * 2.5, 2)
+    return {
+        "symbol": symbol,
+        "model": model_base,
+        "direction": "LONG" if is_bullish else "SHORT",
+        "entry_price": round(current_price, 2),
+        "sl_price": raw_sl_price,
+        "tp_price": tp_price,
+        "kill_zone": kill_zone,
+        "rationale": rationale,
+    }
+
+
+def detect_unicorn_setup(
+    symbol: str,
+    bars: List[Candle],
+    current_price: float,
+    kill_zone: str,
+    prior_high: float,
+    prior_low: float,
+) -> Optional[Dict[str, Any]]:
+    """ICT Unicorn: Breaker Block overlapping an active FVG zone after a liquidity sweep."""
+    if len(bars) < 12:
+        return None
+    breaker, c1, c2, c3 = bars[-4], bars[-3], bars[-2], bars[-1]
+    c2_body = abs(c2.close - c2.open)
+    c2_range = max(1e-9, c2.high - c2.low)
+    if c2_body < 0.45 * c2_range or c2_body <= 0:
+        return None
+
+    # Bullish Unicorn: bearish breaker broken upward + bullish FVG overlapping [breaker.low, breaker.high]
+    swept_low = min(c1.low, c2.low) <= prior_low
+    bull_fvg = c1.high < c3.low and c2.close > c2.open
+    if swept_low and bull_fvg and breaker.close < breaker.open and c2.close > breaker.high and current_price >= c1.high:
+        fvg_low, fvg_high = c1.high, c3.low
+        if max(breaker.low, fvg_low) <= min(breaker.high, fvg_high):
+            sl_price = round(min(c1.low, c2.low, breaker.low) - (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+            return _build_setup_result(
+                symbol,
+                "ICT Unicorn (Breaker + FVG)",
+                True,
+                current_price,
+                sl_price,
+                bars,
+                kill_zone,
+                f"Swept low {prior_low:.2f} -> Bullish Breaker [{breaker.low:.2f}, {breaker.high:.2f}] + FVG [{fvg_low:.2f}, {fvg_high:.2f}]",
+            )
+
+    # Bearish Unicorn: bullish breaker broken downward + bearish FVG overlapping [breaker.low, breaker.high]
+    swept_high = max(c1.high, c2.high) >= prior_high
+    bear_fvg = c1.low > c3.high and c2.close < c2.open
+    if swept_high and bear_fvg and breaker.close > breaker.open and c2.close < breaker.low and current_price <= c1.low:
+        fvg_low, fvg_high = c3.high, c1.low
+        if max(breaker.low, fvg_low) <= min(breaker.high, fvg_high):
+            sl_price = round(max(c1.high, c2.high, breaker.high) + (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+            return _build_setup_result(
+                symbol,
+                "ICT Unicorn (Breaker + FVG)",
+                False,
+                current_price,
+                sl_price,
+                bars,
+                kill_zone,
+                f"Swept high {prior_high:.2f} -> Bearish Breaker [{breaker.low:.2f}, {breaker.high:.2f}] + FVG [{fvg_low:.2f}, {fvg_high:.2f}]",
+            )
+    return None
+
+
+def detect_model11_mss_setup(
+    symbol: str,
+    bars: List[Candle],
+    current_price: float,
+    kill_zone: str,
+    prior_high: float,
+    prior_low: float,
+) -> Optional[Dict[str, Any]]:
+    """ICT Model 11 (Sweep + MSS): Liquidity sweep followed by opposing Market Structure Shift close, without requiring FVG."""
+    if len(bars) < 12:
+        return None
+    sweep_bars = bars[-4:-1]
+    mss = bars[-1]
+    mss_body = abs(mss.close - mss.open)
+    mss_range = max(1e-9, mss.high - mss.low)
+    if mss_body < 0.45 * mss_range or mss_body <= 0:
+        return None
+
+    # Bullish Sweep + MSS: sweep prior_low then close above displacement swing high
+    swing_high = max(b.high for b in sweep_bars)
+    if min(b.low for b in sweep_bars) <= prior_low and mss.close > mss.open and mss.close > swing_high:
+        sl_price = round(min(min(b.low for b in sweep_bars), mss.low) - (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+        return _build_setup_result(
+            symbol,
+            "ICT Model 11 (Sweep + MSS)",
+            True,
+            current_price,
+            sl_price,
+            bars,
+            kill_zone,
+            f"Swept low {prior_low:.2f} -> Bullish MSS close {mss.close:.2f} > {swing_high:.2f}",
+        )
+
+    # Bearish Sweep + MSS: sweep prior_high then close below displacement swing low
+    swing_low = min(b.low for b in sweep_bars)
+    if max(b.high for b in sweep_bars) >= prior_high and mss.close < mss.open and mss.close < swing_low:
+        sl_price = round(max(max(b.high for b in sweep_bars), mss.high) + (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+        return _build_setup_result(
+            symbol,
+            "ICT Model 11 (Sweep + MSS)",
+            False,
+            current_price,
+            sl_price,
+            bars,
+            kill_zone,
+            f"Swept high {prior_high:.2f} -> Bearish MSS close {mss.close:.2f} < {swing_low:.2f}",
+        )
+    return None
+
+
 def detect_ict_fvg_setup(
     symbol: str,
     candles_1m: List[Candle],
     candles_5m: List[Candle],
     current_price: float,
     kill_zone: str,
+    now: Optional[datetime] = None,
 ) -> Optional[Dict[str, Any]]:
     """
-    ICT Models 11, 12 & 13:
-    1. Identify recent swing high/low liquidity pool.
-    2. Detect sweep + impulsive displacement.
-    3. Confirm 3-candle FVG on 5m (or 1m refinement) aligned with displacement.
-    4. Enforce 15-25 pt max SL cap on NIFTY50.
+    Modular multi-model ICT detector:
+    - ICT Unicorn (Breaker + FVG)
+    - ICT Silver Bullet (Time-Window FVG)
+    - ICT Model 12 / 13 (Sweep + FVG)
+    - ICT Model 11 (Sweep + MSS)
+    Enforces 15-25 pt max SL cap on NIFTY50 across all models.
     """
     bars = candles_5m if len(candles_5m) >= 12 else candles_1m
     if len(bars) < 12 or current_price <= 0:
@@ -192,92 +364,56 @@ def detect_ict_fvg_setup(
     if recent_range < min_range:
         return None
 
+    # 1. ICT Unicorn (Breaker + FVG)
+    unicorn = detect_unicorn_setup(symbol, bars, current_price, kill_zone, prior_high, prior_low)
+    if unicorn:
+        return unicorn
+
     c2_body = abs(c2.close - c2.open)
     c2_range = max(1e-9, c2.high - c2.low)
     impulsive = c2_body >= 0.45 * c2_range and c2_body > 0
 
-    if not impulsive:
-        return None
+    in_sb, sb_label = is_in_silver_bullet_window(symbol, now) if now is not None else (False, "")
 
-    # Bullish FVG: c1.high < c3.low after sweeping prior_low
-    swept_low = min(c1.low, c2.low) <= prior_low
-    bull_fvg = c1.high < c3.low and c2.close > c2.open
-    if swept_low and bull_fvg and current_price >= c1.high:
-        sl_price = round(min(c1.low, c2.low) - (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
-        sl_dist = abs(current_price - sl_price)
-        if sl_dist <= 0:
-            return None
-        if symbol == "NIFTY50":
-            atr_14 = compute_atr_14(bars)
-            index_sl_points = round(min(25.0, max(15.0, max(sl_dist, 1.5 * atr_14))), 2)
-            strike, opt_type = select_nifty_option_strike(current_price, True)
-            return {
-                "symbol": symbol,
-                "model": "ICT Model 12 (Sweep + FVG CE)",
-                "direction": "LONG",
-                "entry_price": round(current_price, 2),
-                "sl_price": round(current_price - index_sl_points, 2),
-                "tp_price": round(current_price + index_sl_points * 2.0, 2),
-                "index_atr": atr_14,
-                "index_sl_points": index_sl_points,
-                "strike": strike,
-                "option_type": opt_type,
-                "option_symbol": f"NIFTY {strike} {opt_type}",
-                "kill_zone": kill_zone,
-                "rationale": f"Swept low {prior_low:.2f} -> Bullish FVG [{c1.high:.2f}, {c3.low:.2f}] -> Buy {strike} CE",
-            }
-        tp_price = round(current_price + sl_dist * 2.5, 2)
-        return {
-            "symbol": symbol,
-            "model": "ICT Model 12 (Sweep + FVG)",
-            "direction": "LONG",
-            "entry_price": round(current_price, 2),
-            "sl_price": sl_price,
-            "tp_price": tp_price,
-            "kill_zone": kill_zone,
-            "rationale": f"Swept low {prior_low:.2f} -> impulsive displacement -> 3-candle FVG [{c1.high:.2f}, {c3.low:.2f}]",
-        }
+    if impulsive:
+        # 2 & 3. Bullish FVG: Silver Bullet (when in SB window) or Model 12 (Sweep + FVG)
+        swept_low = min(c1.low, c2.low) <= prior_low
+        bull_fvg = c1.high < c3.low and c2.close > c2.open
+        if swept_low and bull_fvg and current_price >= c1.high:
+            sl_price = round(min(c1.low, c2.low) - (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+            model_name = "ICT Silver Bullet (Time-Window FVG)" if in_sb else "ICT Model 12 (Sweep + FVG)"
+            kz_tag = sb_label if in_sb else kill_zone
+            return _build_setup_result(
+                symbol,
+                model_name,
+                True,
+                current_price,
+                sl_price,
+                bars,
+                kz_tag,
+                f"Swept low {prior_low:.2f} -> impulsive displacement -> Bullish FVG [{c1.high:.2f}, {c3.low:.2f}]",
+            )
 
-    # Bearish FVG: c1.low > c3.high after sweeping prior_high
-    swept_high = max(c1.high, c2.high) >= prior_high
-    bear_fvg = c1.low > c3.high and c2.close < c2.open
-    if swept_high and bear_fvg and current_price <= c1.low:
-        sl_price = round(max(c1.high, c2.high) + (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
-        sl_dist = abs(sl_price - current_price)
-        if sl_dist <= 0:
-            return None
-        if symbol == "NIFTY50":
-            atr_14 = compute_atr_14(bars)
-            index_sl_points = round(min(25.0, max(15.0, max(sl_dist, 1.5 * atr_14))), 2)
-            strike, opt_type = select_nifty_option_strike(current_price, False)
-            return {
-                "symbol": symbol,
-                "model": "ICT Model 13 (Sweep + FVG PE)",
-                "direction": "LONG",
-                "entry_price": round(current_price, 2),
-                "sl_price": round(current_price + index_sl_points, 2),
-                "tp_price": round(current_price - index_sl_points * 2.0, 2),
-                "index_atr": atr_14,
-                "index_sl_points": index_sl_points,
-                "strike": strike,
-                "option_type": opt_type,
-                "option_symbol": f"NIFTY {strike} {opt_type}",
-                "kill_zone": kill_zone,
-                "rationale": f"Swept high {prior_high:.2f} -> Bearish FVG [{c3.high:.2f}, {c1.low:.2f}] -> Buy {strike} PE",
-            }
-        tp_price = round(current_price - sl_dist * 2.5, 2)
-        return {
-            "symbol": symbol,
-            "model": "ICT Model 13 (Sweep + FVG)",
-            "direction": "SHORT",
-            "entry_price": round(current_price, 2),
-            "sl_price": sl_price,
-            "tp_price": tp_price,
-            "kill_zone": kill_zone,
-            "rationale": f"Swept high {prior_high:.2f} -> impulsive displacement -> 3-candle FVG [{c3.high:.2f}, {c1.low:.2f}]",
-        }
+        # 2 & 3. Bearish FVG: Silver Bullet (when in SB window) or Model 13 (Sweep + FVG)
+        swept_high = max(c1.high, c2.high) >= prior_high
+        bear_fvg = c1.low > c3.high and c2.close < c2.open
+        if swept_high and bear_fvg and current_price <= c1.low:
+            sl_price = round(max(c1.high, c2.high) + (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+            model_name = "ICT Silver Bullet (Time-Window FVG)" if in_sb else "ICT Model 13 (Sweep + FVG)"
+            kz_tag = sb_label if in_sb else kill_zone
+            return _build_setup_result(
+                symbol,
+                model_name,
+                False,
+                current_price,
+                sl_price,
+                bars,
+                kz_tag,
+                f"Swept high {prior_high:.2f} -> impulsive displacement -> Bearish FVG [{c3.high:.2f}, {c1.low:.2f}]",
+            )
 
-    return None
+    # 4. ICT Model 11 (Sweep + MSS) without requiring FVG
+    return detect_model11_mss_setup(symbol, bars, current_price, kill_zone, prior_high, prior_low)
 
 
 def resolve_telegram_chat_ids() -> List[str]:
@@ -717,9 +853,17 @@ class IctPaperEngine:
 
             # 2. Check new FVG setup if no open trade on symbol & in Kill Zone
             has_open = any(t.symbol == symbol and t.status == "OPEN" for t in self.trades)
-            in_kz, kz_label = is_in_kill_zone(symbol, now)
-            if not has_open and in_kz:
-                setup = detect_ict_fvg_setup(symbol, self.candles_1m[symbol], self.candles_5m[symbol], price, kz_label)
+            in_kz, kz_label = is_in_kill_zone(symbol, tick_dt)
+            in_sb, sb_label = is_in_silver_bullet_window(symbol, tick_dt)
+            if not has_open and (in_kz or in_sb):
+                setup = detect_ict_fvg_setup(
+                    symbol,
+                    self.candles_1m[symbol],
+                    self.candles_5m[symbol],
+                    price,
+                    kz_label if in_kz else sb_label,
+                    now=tick_dt,
+                )
                 if setup:
                     risk_amt = round(self.realized_balance * (self.current_risk_pct / 100.0), 2)
                     trade: Optional[PaperTrade] = None
@@ -772,7 +916,7 @@ class IctPaperEngine:
                                 index_entry_price=setup["entry_price"],
                             )
                             alerts.append(
-                                f"⚡ <b>NEW ICT OPTION</b> {trade.option_symbol} ({lots}L={lots * lot_size}) @ ₹{opt_entry:.2f} | SL ₹{opt_sl:.2f} (Idx {setup['index_sl_points']}p, Δ{delta:.2f}) | TP ₹{opt_tp:.2f} | Risk {trade.risk_pct:.2f}%"
+                                f"⚡ <b>NEW ICT OPTION</b> [{trade.model}] {trade.option_symbol} ({lots}L={lots * lot_size}) @ ₹{opt_entry:.2f} | SL ₹{opt_sl:.2f} (Idx {setup['index_sl_points']}p, Δ{delta:.2f}) | TP ₹{opt_tp:.2f} | Risk {trade.risk_pct:.2f}%"
                             )
                     else:
                         sl_dist = max(0.01, abs(setup["entry_price"] - setup["sl_price"]))
@@ -800,7 +944,7 @@ class IctPaperEngine:
                             closed_at=None,
                         )
                         alerts.append(
-                            f"⚡ <b>NEW ICT FVG</b> {trade.symbol} {trade.direction} @ {trade.entry_price:.2f} | SL {trade.sl_price:.2f} | TP {trade.tp_price:.2f} | Risk {trade.risk_pct:.2f}%"
+                            f"⚡ <b>NEW ICT FVG</b> [{trade.model}] {trade.symbol} {trade.direction} @ {trade.entry_price:.2f} | SL {trade.sl_price:.2f} | TP {trade.tp_price:.2f} | Risk {trade.risk_pct:.2f}%"
                         )
 
                     if trade is not None:

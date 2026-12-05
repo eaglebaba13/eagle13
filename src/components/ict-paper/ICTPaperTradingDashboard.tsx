@@ -88,6 +88,7 @@ export function ICTPaperTradingDashboard({
   const [state, setState] = useState<IctPaperState | null>(null);
   const [connection, setConnection] = useState<"CONNECTING" | "LIVE_SSE" | "POLLING" | "UNAVAILABLE">("CONNECTING");
   const [assetFilter, setAssetFilter] = useState<string>("ALL");
+  const [modelFilter, setModelFilter] = useState<string>("ALL");
 
   useEffect(() => {
     let closed = false;
@@ -163,8 +164,12 @@ export function ICTPaperTradingDashboard({
 
   const visibleTrades = useMemo(() => {
     const all = state?.trades ?? [];
-    return assetFilter === "ALL" ? all : all.filter((t) => t.symbol === assetFilter);
-  }, [state?.trades, assetFilter]);
+    return all.filter((t) => {
+      if (assetFilter !== "ALL" && t.symbol !== assetFilter) return false;
+      if (modelFilter !== "ALL" && !t.model.includes(modelFilter)) return false;
+      return true;
+    });
+  }, [state?.trades, assetFilter, modelFilter]);
 
   return (
     <div className="space-y-4 font-mono text-xs text-zinc-200 tabular-nums">
@@ -172,7 +177,7 @@ export function ICTPaperTradingDashboard({
       <div className="p-4 rounded-xl bg-[#11161f] border border-white/10 flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="text-[10px] uppercase tracking-widest text-amber-400 font-bold">
-            EagleBABA · ICT Models 11, 12 &amp; 13
+            EagleBABA · ICT Models 11, 12, 13 · Silver Bullet · Unicorn
           </div>
           <h1 className="text-lg font-bold text-zinc-100 mt-0.5">
             ICT Algorithmic Paper-Trading Desk
@@ -317,21 +322,39 @@ export function ICTPaperTradingDashboard({
           <span className="font-bold text-zinc-200">
             ACTIVE &amp; CLOSED ICT PAPER TRADES ({visibleTrades.length})
           </span>
-          <div className="flex items-center gap-1">
-            {["ALL", "NIFTY50", "GOLD", "BTCUSDT"].map((sym) => (
-              <button
-                key={sym}
-                type="button"
-                onClick={() => setAssetFilter(sym)}
-                className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
-                  assetFilter === sym
-                    ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
-                    : "bg-[#090c10] text-zinc-400 border-white/10 hover:text-zinc-200"
-                }`}
-              >
-                {sym}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1">
+              {["ALL", "Model 11", "Model 12", "Model 13", "Silver Bullet", "Unicorn"].map((mdl) => (
+                <button
+                  key={mdl}
+                  type="button"
+                  onClick={() => setModelFilter(mdl)}
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                    modelFilter === mdl
+                      ? "bg-cyan-500/20 text-cyan-300 border-cyan-500/40"
+                      : "bg-[#090c10] text-zinc-400 border-white/10 hover:text-zinc-200"
+                  }`}
+                >
+                  {mdl}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1">
+              {["ALL", "NIFTY50", "GOLD", "BTCUSDT"].map((sym) => (
+                <button
+                  key={sym}
+                  type="button"
+                  onClick={() => setAssetFilter(sym)}
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                    assetFilter === sym
+                      ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                      : "bg-[#090c10] text-zinc-400 border-white/10 hover:text-zinc-200"
+                  }`}
+                >
+                  {sym}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
         <div className="overflow-x-auto">
