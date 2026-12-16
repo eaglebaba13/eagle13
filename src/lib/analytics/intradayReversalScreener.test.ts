@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   SCREENER_ALERT_COOLDOWN_MS,
+  SCREENER_LATCH_TTL_MS,
   SCREENER_WATCHLIST,
   computeEma,
   computeRsi,
@@ -13,10 +14,12 @@ import {
   formatScreenerConfirmedAlert,
   isScreenerAlertEligible,
   markScreenerAlertDispatched,
+  reconcileScreenerLatch,
   shouldDispatchScreenerAlert,
   shouldFetch1mForScreenerCandidate,
   sortScreenerResultsSignalsFirst,
   type ScreenerCandle,
+  type ScreenerLatchedSetup,
 } from "./intradayReversalScreener";
 import { NSE_FNO_UNIVERSE } from "./nseFnOUniverse";
 
@@ -392,6 +395,103 @@ describe("EagleBABA Multi-Asset Intraday Reversal Screener", () => {
     expect(msg).toContain("[SCREENER 1M CONFIRMED]");
     expect(msg).toContain("NIFTY50");
     expect(msg).toContain("BULLISH");
+  });
+
+  it("latches 5m Bearish Reversal after RSI cools, promotes on 1m EMA alignment, and auto-clears on SL or EMA crossback", () => {
+    const cescSpec = SCREENER_WATCHLIST.find((s) => s.symbol === "CESC")!;
+    const registry = new Map<string, ScreenerLatchedSetup>();
+    const t0 = 1_765_000_000_000;
+
+    // Step 1: 5m Bearish Reversal fires (RSI > 70, Stoch > 80, %R > -20, RED candle), 1m EMA not aligned yet
+    const initialBear = evaluateIntradayReversal({
+      spec: cescSpec,
+      candles5m: buildUptrendCandles(25, 110, true),
+      candles1m: build1mTrendingCandles(60, "UP"),
+      marketStatus: "LIVE",
+      nowMs: t0,
+    });
+    expect(initialBear.reversalDirection).toBe("BEARISH_REVERSAL");
+    expect(initialBear.emaStatus).toBe("WATCH_1M_EMA");
+
+    const latched = reconcileScreenerLatch(registry, initialBear, t0);
+    expect(latched.isLatched).toBe(true);
+    expect(latched.lifecycleStage).toBe("WATCH_LATCHED");
+    expect(latched.emaStatus).toBe("WATCH_1M_EMA");
+    expect(latched.triggeredAtIst).toBeTruthy();
+
+    // Step 2: 10 minutes later, price dropped and 5m oscillators cooled to NEUTRAL (RSI ~38), 1m EMA still not aligned
+    const cooledNeutral = {
+      ...initialBear,
+      ltp: 127.6,
+      rsi14: 38.2,
+      stochK: 42.0,
+      williamsR14: -55.0,
+      reversalDirection: "NEUTRAL" as const,
+      ema5: 127.9,
+      ema15: 127.8,
+      ema50: 128.1,
+      emaStatus: "NEUTRAL" as const,
+      suggestedSl: null,
+    };
+    const stillLatched = reconcileScreenerLatch(registry, cooledNeutral, t0 + 10 * 60_000);
+    expect(stillLatched.isLatched).toBe(true);
+    expect(stillLatched.reversalDirection).toBe("BEARISH_REVERSAL");
+    expect(stillLatched.emaStatus).toBe("WATCH_1M_EMA");
+    expect(stillLatched.lifecycleStage).toBe("WATCH_LATCHED");
+
+    // Step 3: Within 45m latch window, 1m EMA 5 < 15 < 50 aligns -> promotes to CONFIRMED_SELL
+    const alignedShort = {
+      ...cooledNeutral,
+      ltp: 127.4,
+      ema5: 127.3,
+      ema15: 127.6,
+      ema50: 128.0,
+    };
+    const confirmed = reconcileScreenerLatch(registry, alignedShort, t0 + 15 * 60_000);
+    expect(confirmed.emaStatus).toBe("CONFIRMED_SELL");
+    expect(confirmed.lifecycleStage).toBe("ACTIVE");
+    expect(confirmed.entryPrice).toBe(127.4);
+    expect(confirmed.confirmedAtIst).toBeTruthy();
+    expect(isScreenerAlertEligible(confirmed)).toBe(true);
+
+    // Step 4: Price drops further -> stays ACTIVE with positive P&L %
+    const profitable = reconcileScreenerLatch(
+      registry,
+      { ...alignedShort, ltp: 126.13 },
+      t0 + 25 * 60_000,
+    );
+    expect(profitable.emaStatus).toBe("CONFIRMED_SELL");
+    expect(profitable.lifecycleStage).toBe("ACTIVE");
+    expect(profitable.livePnlPct).toBeGreaterThan(0);
+
+    // Step 5a: Auto-clears on 1m EMA 5 > 15 crossback (EMA_EXIT)
+    const emaExited = reconcileScreenerLatch(
+      registry,
+      { ...alignedShort, ema5: 127.7, ema15: 127.5 },
+      t0 + 30 * 60_000,
+    );
+    expect(emaExited.isLatched).toBe(false);
+    expect(emaExited.lifecycleStage).toBe("IDLE");
+    expect(emaExited.emaStatus).toBe("NEUTRAL");
+    expect(registry.size).toBe(0);
+
+    // Step 5b: Also verify SL_HIT auto-clear and 45m watch expiry
+    const regSl = new Map<string, ScreenerLatchedSetup>();
+    const latSl = reconcileScreenerLatch(regSl, initialBear, t0);
+    reconcileScreenerLatch(regSl, alignedShort, t0 + 5 * 60_000);
+    const slHitCleared = reconcileScreenerLatch(
+      regSl,
+      { ...alignedShort, ltp: (latSl.suggestedSl ?? 999) + 1 },
+      t0 + 10 * 60_000,
+    );
+    expect(slHitCleared.isLatched).toBe(false);
+    expect(slHitCleared.lifecycleStage).toBe("IDLE");
+
+    const regExp = new Map<string, ScreenerLatchedSetup>();
+    reconcileScreenerLatch(regExp, initialBear, t0);
+    const expired = reconcileScreenerLatch(regExp, cooledNeutral, t0 + SCREENER_LATCH_TTL_MS + 1000);
+    expect(expired.isLatched).toBe(false);
+    expect(expired.lifecycleStage).toBe("IDLE");
   });
 
   it("contains zero external creator or third-party scanner branding", () => {

@@ -415,30 +415,62 @@ function IntradayReversalScreenerPage() {
                         {row.marketStatus === "UNAVAILABLE" ? (
                           <span className="text-zinc-500">—</span>
                         ) : (
-                          <>
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
-                                row.emaStatus === "CONFIRMED_BUY"
-                                  ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
-                                  : row.emaStatus === "CONFIRMED_SELL"
-                                    ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
-                                    : row.emaStatus === "WATCH_1M_EMA"
-                                      ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
-                                      : "bg-[#141b26] text-zinc-400 border-white/10"
-                              }`}
-                            >
-                              {row.emaStatus}
-                            </span>
-                            {row.suggestedSl !== null && (
-                              <span className="ml-2 text-[10px] text-zinc-400">
-                                SL {fmt(row.suggestedSl)} ({fmt(row.slDistance)}
-                                {row.slGuardrailFlag && row.slGuardrailFlag !== "OK"
-                                  ? ` · ${row.slGuardrailFlag}`
-                                  : ""}
-                                )
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                                  row.emaStatus === "CONFIRMED_BUY"
+                                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                                    : row.emaStatus === "CONFIRMED_SELL"
+                                      ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
+                                      : row.emaStatus === "WATCH_1M_EMA"
+                                        ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
+                                        : "bg-[#141b26] text-zinc-400 border-white/10"
+                                }`}
+                              >
+                                {row.emaStatus}
                               </span>
-                            )}
-                          </>
+                              {row.lifecycleStage === "ACTIVE" && (
+                                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold border bg-cyan-500/15 text-cyan-300 border-cyan-500/35">
+                                  ACTIVE
+                                </span>
+                              )}
+                              {row.lifecycleStage === "WATCH_LATCHED" && (
+                                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold border bg-amber-500/10 text-amber-300 border-amber-500/30">
+                                  LATCHED
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-zinc-400 flex flex-wrap items-center gap-2">
+                              {row.triggeredAtIst && (
+                                <span>Trig {row.triggeredAtIst}</span>
+                              )}
+                              {row.entryPrice != null && (
+                                <span>Entry {fmt(row.entryPrice)}</span>
+                              )}
+                              {row.livePnlPct != null && (
+                                <span
+                                  className={
+                                    row.livePnlPct >= 0
+                                      ? "text-emerald-300 font-bold"
+                                      : "text-rose-300 font-bold"
+                                  }
+                                >
+                                  {row.livePnlPct >= 0 ? "+" : ""}
+                                  {fmt(row.livePnlPct)}%
+                                </span>
+                              )}
+                              {row.suggestedSl !== null && (
+                                <span>
+                                  SL {fmt(row.suggestedSl)} ({fmt(row.slDistance)}
+                                  {row.slGuardrailFlag && row.slGuardrailFlag !== "OK"
+                                    ? ` · ${row.slGuardrailFlag}`
+                                    : ""}
+                                  )
+                                </span>
+                              )}
+                            </div>
+                          </div>
                         )}
                       </td>
                       <td className="px-3 py-2.5">

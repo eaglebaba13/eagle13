@@ -72,6 +72,21 @@ export const SCREENER_WATCHLIST: readonly ScreenerInstrumentSpec[] = [
   { symbol: "BTCUSDT", displayName: "BTC / USDT", bucket: "BTC", liveChartSymbol: "BTCUSDT", binanceSymbol: "BTCUSDT", maxSlPct: 1.2 },
 ] as const;
 
+export type ScreenerLifecycleStage = "WATCH_LATCHED" | "ACTIVE" | "IDLE";
+
+export interface ScreenerLatchedSetup {
+  readonly symbol: string;
+  readonly direction: "BULLISH_REVERSAL" | "BEARISH_REVERSAL";
+  readonly stage: "WATCH_1M_EMA" | "CONFIRMED_BUY" | "CONFIRMED_SELL";
+  readonly triggeredAtMs: number;
+  readonly triggeredAtIst: string;
+  readonly triggerLtp: number;
+  readonly structuralSl: number;
+  readonly confirmedAtMs?: number;
+  readonly confirmedAtIst?: string;
+  readonly entryPrice?: number;
+}
+
 export interface ScreenerScanResult {
   readonly symbol: string;
   readonly displayName: string;
@@ -93,6 +108,13 @@ export interface ScreenerScanResult {
   readonly slPct: number | null;
   readonly slGuardrailFlag: "OK" | "EXCEEDS_NIFTY_25PT_CAP" | "TIGHT_BELOW_15PT" | "EXCEEDS_PCT_CAP" | null;
   readonly candleTimeIso: string | null;
+  readonly lifecycleStage?: ScreenerLifecycleStage;
+  readonly triggeredAtIst?: string | null;
+  readonly triggerLtp?: number | null;
+  readonly confirmedAtIst?: string | null;
+  readonly entryPrice?: number | null;
+  readonly livePnlPct?: number | null;
+  readonly isLatched?: boolean;
 }
 
 export interface ScreenerAlertStatus {
@@ -358,6 +380,164 @@ export function evaluateIntradayReversal(args: {
   };
 }
 
+export const SCREENER_LATCH_TTL_MS = 45 * 60 * 1000;
+export const SCREENER_ACTIVE_TTL_MS = 2 * 60 * 60 * 1000;
+
+export function formatIstHhMm(ms: number): string {
+  const ist = new Date(ms + 19_800_000);
+  const hh = String(ist.getUTCHours()).padStart(2, "0");
+  const mm = String(ist.getUTCMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+/**
+ * Pure stateful lifecycle reconciler:
+ *  - Stage 1 Latch (45m): pins BULLISH_REVERSAL / BEARISH_REVERSAL even after 5m RSI/Stoch/%R cool down.
+ *  - Stage 2 Confirmation: promotes to CONFIRMED_BUY / CONFIRMED_SELL when 1m 5/15/50 EMA aligns.
+ *  - Stage 3 Auto-Clear: clears on SL_HIT, 1m 5/15 EMA crossback (EMA_EXIT), session close, or 2h max TTL.
+ */
+export function reconcileScreenerLatch(
+  registry: Map<string, ScreenerLatchedSetup>,
+  rawResult: ScreenerScanResult,
+  nowMs: number = Date.now(),
+): ScreenerScanResult {
+  const sym = rawResult.symbol;
+  const existing = registry.get(sym);
+
+  // Fresh 5m reversal creates (or replaces WATCH_1M_EMA if direction flipped)
+  if (
+    rawResult.reversalDirection === "BULLISH_REVERSAL" ||
+    rawResult.reversalDirection === "BEARISH_REVERSAL"
+  ) {
+    if (
+      !existing ||
+      (existing.stage === "WATCH_1M_EMA" && existing.direction !== rawResult.reversalDirection)
+    ) {
+      const triggerLtp = rawResult.ltp ?? 0;
+      const structuralSl = rawResult.suggestedSl ?? triggerLtp;
+      registry.set(sym, {
+        symbol: sym,
+        direction: rawResult.reversalDirection,
+        stage: "WATCH_1M_EMA",
+        triggeredAtMs: nowMs,
+        triggeredAtIst: formatIstHhMm(nowMs),
+        triggerLtp,
+        structuralSl,
+      });
+    }
+  }
+
+  let latch = registry.get(sym);
+  if (!latch) {
+    return {
+      ...rawResult,
+      lifecycleStage: "IDLE",
+      isLatched: false,
+    };
+  }
+
+  const ltp = rawResult.ltp;
+
+  // Stage 3 Active Trade Auto-Clear rules
+  if (latch.stage === "CONFIRMED_BUY" || latch.stage === "CONFIRMED_SELL") {
+    const activeAge = nowMs - (latch.confirmedAtMs ?? latch.triggeredAtMs);
+    const slHit =
+      ltp !== null &&
+      ((latch.stage === "CONFIRMED_BUY" && ltp <= latch.structuralSl) ||
+        (latch.stage === "CONFIRMED_SELL" && ltp >= latch.structuralSl));
+    const emaExit =
+      rawResult.ema5 !== null &&
+      rawResult.ema15 !== null &&
+      ((latch.stage === "CONFIRMED_BUY" && rawResult.ema5 < rawResult.ema15) ||
+        (latch.stage === "CONFIRMED_SELL" && rawResult.ema5 > rawResult.ema15));
+    const expired = activeAge > SCREENER_ACTIVE_TTL_MS || rawResult.marketStatus === "MARKET_CLOSED";
+
+    if (slHit || emaExit || expired) {
+      registry.delete(sym);
+      return {
+        ...rawResult,
+        lifecycleStage: "IDLE",
+        isLatched: false,
+      };
+    }
+  } else {
+    // Stage 1 Watch Window expiry (45m) or session close
+    const watchAge = nowMs - latch.triggeredAtMs;
+    if (watchAge > SCREENER_LATCH_TTL_MS || rawResult.marketStatus === "MARKET_CLOSED") {
+      registry.delete(sym);
+      return {
+        ...rawResult,
+        lifecycleStage: "IDLE",
+        isLatched: false,
+      };
+    }
+
+    // Stage 2 Confirmation when 1m 5/15/50 EMA aligns with latched direction
+    const bullEmaAligned =
+      rawResult.ema5 !== null &&
+      rawResult.ema15 !== null &&
+      rawResult.ema50 !== null &&
+      rawResult.ema5 > rawResult.ema15 &&
+      rawResult.ema15 > rawResult.ema50;
+    const bearEmaAligned =
+      rawResult.ema5 !== null &&
+      rawResult.ema15 !== null &&
+      rawResult.ema50 !== null &&
+      rawResult.ema5 < rawResult.ema15 &&
+      rawResult.ema15 < rawResult.ema50;
+
+    if (latch.direction === "BULLISH_REVERSAL" && bullEmaAligned) {
+      latch = {
+        ...latch,
+        stage: "CONFIRMED_BUY",
+        confirmedAtMs: nowMs,
+        confirmedAtIst: formatIstHhMm(nowMs),
+        entryPrice: ltp ?? latch.triggerLtp,
+      };
+      registry.set(sym, latch);
+    } else if (latch.direction === "BEARISH_REVERSAL" && bearEmaAligned) {
+      latch = {
+        ...latch,
+        stage: "CONFIRMED_SELL",
+        confirmedAtMs: nowMs,
+        confirmedAtIst: formatIstHhMm(nowMs),
+        entryPrice: ltp ?? latch.triggerLtp,
+      };
+      registry.set(sym, latch);
+    }
+  }
+
+  const entry = latch.entryPrice ?? null;
+  let livePnlPct: number | null = null;
+  if (entry !== null && entry > 0 && ltp !== null) {
+    livePnlPct =
+      latch.stage === "CONFIRMED_BUY"
+        ? round2(((ltp - entry) / entry) * 100)
+        : latch.stage === "CONFIRMED_SELL"
+          ? round2(((entry - ltp) / entry) * 100)
+          : null;
+  }
+
+  const slDistance = ltp !== null ? round2(Math.abs(ltp - latch.structuralSl)) : rawResult.slDistance;
+  const slPct = ltp !== null && ltp > 0 && slDistance !== null ? round2((slDistance / ltp) * 100) : rawResult.slPct;
+
+  return {
+    ...rawResult,
+    reversalDirection: latch.direction,
+    emaStatus: latch.stage,
+    suggestedSl: latch.structuralSl,
+    slDistance,
+    slPct,
+    lifecycleStage: latch.stage === "WATCH_1M_EMA" ? "WATCH_LATCHED" : "ACTIVE",
+    triggeredAtIst: latch.triggeredAtIst,
+    triggerLtp: latch.triggerLtp,
+    confirmedAtIst: latch.confirmedAtIst ?? null,
+    entryPrice: entry,
+    livePnlPct,
+    isLatched: true,
+  };
+}
+
 /**
  * Two-stage fetch gate: only fetch 1m candles for EMA(5/15/50) confirmation
  * when 5m RSI(14) is in the extreme reversal zone (< 32 or > 68).
@@ -393,6 +573,7 @@ export function getScreenerSignalRank(item: ScreenerScanResult): number {
   if (item.reversalDirection === "BULLISH_REVERSAL" || item.reversalDirection === "BEARISH_REVERSAL") {
     return 1;
   }
+  if (item.isLatched) return 1;
   if (isNearTripleOscillatorTrigger(item)) return 2;
   if (item.marketStatus === "LIVE" && item.ltp !== null && item.rsi14 !== null) return 3;
   if (item.marketStatus !== "UNAVAILABLE" && item.ltp !== null && item.rsi14 !== null) return 4;

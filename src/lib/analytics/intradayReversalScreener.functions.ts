@@ -7,12 +7,14 @@ import {
   formatScreenerConfirmedAlert,
   getScreenerAlertKey,
   markScreenerAlertDispatched,
+  reconcileScreenerLatch,
   shouldDispatchScreenerAlert,
   shouldFetch1mForScreenerCandidate,
   sortScreenerResultsSignalsFirst,
   type ScreenerAlertStatus,
   type ScreenerCandle,
   type ScreenerInstrumentSpec,
+  type ScreenerLatchedSetup,
   type ScreenerScanResult,
   type ScreenerSnapshot,
 } from "./intradayReversalScreener";
@@ -53,6 +55,7 @@ type LastKnownGoodEntry = {
 };
 
 const lastKnownGoodBySymbol = new Map<string, LastKnownGoodEntry>();
+const screenerLatchRegistry = new Map<string, ScreenerLatchedSetup>();
 const alertCooldownBySymbolDir = new Map<string, number>();
 let lastAlertDispatchedAtIst: string | null = null;
 let lastAlertLabel: string | null = null;
@@ -320,8 +323,9 @@ async function scanInstrument(
   upstoxToken: string,
 ): Promise<ScreenerScanResult> {
   const nowMs = Date.now();
+  const isCurrentlyLatched = screenerLatchRegistry.has(spec.symbol);
   const lkg = lastKnownGoodBySymbol.get(spec.symbol);
-  if (lkg && nowMs - lkg.cachedAtMs <= SYMBOL_LKG_FRESH_MS) {
+  if (!isCurrentlyLatched && lkg && nowMs - lkg.cachedAtMs <= SYMBOL_LKG_FRESH_MS) {
     return lkg.result;
   }
 
@@ -330,7 +334,9 @@ async function scanInstrument(
 
   if (candles5m.length < 16) {
     if (lkg && nowMs - lkg.cachedAtMs <= SYMBOL_LKG_MAX_STALE_MS) {
-      return lkg.result;
+      return isCurrentlyLatched
+        ? reconcileScreenerLatch(screenerLatchRegistry, lkg.result, nowMs)
+        : lkg.result;
     }
     return evaluateIntradayReversal({
       spec,
@@ -340,17 +346,20 @@ async function scanInstrument(
     });
   }
 
-  // Stage 2: Only fetch 1m candles when 5m RSI is in extreme zone (< 32 or > 68)
-  const candles1m = shouldFetch1mForScreenerCandidate(candles5m)
-    ? await fetchCandles1m(spec, upstoxToken)
-    : [];
+  // Stage 2: Fetch 1m candles for extreme RSI candidates OR any currently latched symbol
+  const candles1m =
+    isCurrentlyLatched || shouldFetch1mForScreenerCandidate(candles5m)
+      ? await fetchCandles1m(spec, upstoxToken)
+      : [];
 
-  const result = evaluateIntradayReversal({
+  const evaluated = evaluateIntradayReversal({
     spec,
     candles5m,
     candles1m,
     nowMs,
   });
+
+  const result = reconcileScreenerLatch(screenerLatchRegistry, evaluated, nowMs);
 
   if (result.ltp !== null && result.rsi14 !== null) {
     lastKnownGoodBySymbol.set(spec.symbol, { result, cachedAtMs: nowMs });
