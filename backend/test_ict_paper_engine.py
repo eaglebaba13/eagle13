@@ -9,12 +9,15 @@ from unittest.mock import patch
 from ict_paper_engine import (
     Candle,
     IctPaperEngine,
+    NIFTY_LOT_SIZE,
     TelegramNotifier,
     WhatsAppGroupNotifier,
     classify_amd_phase,
     detect_crt_setup,
     detect_ict_fvg_setup,
     detect_ifvg_setup,
+    format_dual_alert,
+    html_to_whatsapp_text,
     is_in_kill_zone,
     is_in_silver_bullet_window,
     is_nse_market_open,
@@ -80,7 +83,8 @@ class IctPaperEngineTests(unittest.TestCase):
                 self.assertEqual(t["optionType"], "CE")
                 self.assertEqual(t["strike"], 24100)
                 self.assertEqual(t["optionEntry"], 120.0)
-                self.assertEqual(t["lotSize"], 25)
+                self.assertEqual(t["lotSize"], 65)
+                self.assertEqual(NIFTY_LOT_SIZE, 65)
                 self.assertGreaterEqual(t["lots"], 1)
                 # 75% target distance triggers Break-Even
                 be_ltp = t["optionEntry"] + 0.80 * (t["optionTp"] - t["optionEntry"])
@@ -431,6 +435,65 @@ class IctPaperEngineTests(unittest.TestCase):
 
         dist_bars = accum_bars[:-1] + [Candle(base + 7 * 300_000, 24012, 24040, 24010, 24035)]
         self.assertEqual(classify_amd_phase(dist_bars)[0], "DISTRIBUTION")
+
+    def test_whatsapp_formatting_dedup_and_zero_spot_guard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "ict_fmt.db")
+            eng = IctPaperEngine(db_path=db, initial_balance=100_000.0)
+            kz_dt = datetime(2026, 12, 4, 10, 0, tzinfo=IST)
+
+            # Zero spot must never open a NIFTY50 trade
+            asyncio.run(eng.process_tick("NIFTY50", 0.0, None, now=kz_dt))
+            self.assertEqual(len(eng.get_state()["trades"]), 0)
+
+            # Dual formatter: Telegram keeps <b>, WhatsApp converts to * and strips HTML
+            sample = eng.trades
+            from ict_paper_engine import PaperTrade
+            t = PaperTrade(
+                id="ict-NIFTY50-dedup1",
+                symbol="NIFTY50",
+                model="ICT Model 12 (Sweep + FVG CE)",
+                direction="LONG",
+                entry_price=120.0,
+                sl_price=110.0,
+                initial_sl_price=110.0,
+                tp_price=140.0,
+                risk_pct=1.0,
+                risk_amount=650.0,
+                quantity=65.0,
+                status="OPEN",
+                be_moved=False,
+                exit_price=None,
+                exit_reason=None,
+                pnl=0.0,
+                kill_zone="NSE Morning",
+                rationale="Test",
+                opened_at=kz_dt.isoformat(),
+                closed_at=None,
+                option_symbol="NIFTY 25750 CE",
+                option_type="CE",
+                strike=25750,
+                delta=0.50,
+                index_sl_points=20.0,
+                lots=1,
+                lot_size=65,
+                index_entry_price=25748.0,
+                setup_tag="ICT_IFVG",
+            )
+            tg, wa = format_dual_alert("NEW_OPTION", t, spot_price=25748.0)
+            self.assertIn("<b>", tg)
+            self.assertNotIn("<b>", wa)
+            self.assertNotIn("</b>", wa)
+            self.assertIn("*[ICT PAPER] NEW OPTION SIGNAL [ICT_IFVG]*", wa)
+            self.assertIn("1L (65 qty @ 65/lot)", wa)
+            self.assertIn("Live Spot: 25748.00", wa)
+            self.assertEqual(html_to_whatsapp_text("<b>Hello</b>"), "*Hello*")
+
+            # Strict alert deduplication: second call with same event+trade_id is suppressed
+            alerts_buf: list[tuple[str, str]] = []
+            eng._enqueue_alert(alerts_buf, "NEW_OPTION", t, spot_price=25748.0)
+            eng._enqueue_alert(alerts_buf, "NEW_OPTION", t, spot_price=25748.0)
+            self.assertEqual(len(alerts_buf), 1)
 
 
 if __name__ == "__main__":

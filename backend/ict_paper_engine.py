@@ -19,6 +19,7 @@ import json
 import logging
 import math
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -34,6 +35,8 @@ logger = logging.getLogger("eaglebaba.ict_paper")
 
 IST = timezone(timedelta(hours=5, minutes=30))
 ASSETS = ("NIFTY50", "GOLD", "BTCUSDT")
+NIFTY_LOT_SIZE = 65
+NIFTY_STALE_MAX_SEC = 120.0
 
 
 def now_ist() -> datetime:
@@ -580,6 +583,68 @@ def resolve_telegram_chat_ids() -> List[str]:
     return result
 
 
+def html_to_whatsapp_text(html_text: str) -> str:
+    """Convert Telegram HTML formatting to clean WhatsApp markdown without raw HTML tags."""
+    text = re.sub(r"<\s*b\s*>(.*?)<\s*/\s*b\s*>", r"*\1*", html_text, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"<[^>]+>", "", text)
+    return text.strip()
+
+
+def format_dual_alert(
+    event_type: str,
+    trade: PaperTrade,
+    spot_price: float = 0.0,
+    next_risk_pct: Optional[float] = None,
+) -> tuple[str, str]:
+    """Return (telegram_html, whatsapp_markdown) for a paper-trade lifecycle event."""
+    ts_ist = now_ist().strftime("%Y-%m-%d %H:%M:%S IST")
+    setup_label = f" [{trade.setup_tag}]" if trade.setup_tag else ""
+    instrument = trade.option_symbol or f"{trade.symbol} {trade.direction}"
+
+    if trade.option_symbol:
+        lots = trade.lots or 1
+        lot_sz = trade.lot_size or NIFTY_LOT_SIZE
+        qty_label = f"{lots}L ({int(trade.quantity)} qty @ {lot_sz}/lot)"
+        px_prefix = "₹"
+    else:
+        qty_label = f"{trade.quantity}"
+        px_prefix = ""
+
+    spot_str = f"{spot_price:.2f}" if spot_price > 0 else (f"{trade.index_entry_price:.2f}" if trade.index_entry_price else "N/A")
+
+    if event_type in ("NEW_OPTION", "NEW_FVG"):
+        header = f"NEW OPTION SIGNAL{setup_label}" if event_type == "NEW_OPTION" else f"NEW ICT FVG{setup_label}"
+        tg = (
+            f"⚡ <b>[ICT PAPER] {header}</b>\n"
+            f"Instrument: <b>{instrument}</b> | Qty: {qty_label}\n"
+            f"Model: {trade.model}\n"
+            f"Live Spot: {spot_str} | Entry: {px_prefix}{trade.entry_price:.2f}\n"
+            f"SL: {px_prefix}{trade.sl_price:.2f} | TP: {px_prefix}{trade.tp_price:.2f} | Risk: {trade.risk_pct:.2f}%\n"
+            f"Time: {ts_ist}"
+        )
+    elif event_type == "BE_SHIFT":
+        tg = (
+            f"🛡️ <b>[ICT PAPER] BE SHIFT{setup_label}</b>\n"
+            f"Instrument: <b>{instrument}</b> | Qty: {qty_label}\n"
+            f"Model: {trade.model}\n"
+            f"Live Spot: {spot_str} | Entry/BE SL: {px_prefix}{trade.entry_price:.2f}\n"
+            f"TP: {px_prefix}{trade.tp_price:.2f} | Risk: {trade.risk_pct:.2f}%\n"
+            f"Time: {ts_ist}"
+        )
+    else:
+        icon = "✅" if trade.pnl >= 0 else "❌"
+        risk_out = next_risk_pct if next_risk_pct is not None else trade.risk_pct
+        tg = (
+            f"{icon} <b>[ICT PAPER] {event_type}{setup_label}</b>\n"
+            f"Instrument: <b>{instrument}</b> | Qty: {qty_label}\n"
+            f"Model: {trade.model}\n"
+            f"Exit: {px_prefix}{(trade.exit_price or trade.entry_price):.2f} | PnL: {trade.pnl:+.2f}\n"
+            f"Next Risk: {risk_out:.2f}% | Time: {ts_ist}"
+        )
+
+    return tg, html_to_whatsapp_text(tg)
+
+
 class TelegramNotifier:
     def __init__(self) -> None:
         self.token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -643,12 +708,14 @@ class IctPaperEngine:
         self.candles_1m: Dict[str, List[Candle]] = {s: [] for s in ASSETS}
         self.candles_5m: Dict[str, List[Candle]] = {s: [] for s in ASSETS}
         self.prices: Dict[str, float] = {s: 0.0 for s in ASSETS}
+        self.last_price_at: Dict[str, float] = {}
         self.feed_status: Dict[str, str] = {s: "INITIALIZING" for s in ASSETS}
         self.trades: List[PaperTrade] = []
         self.equity_history: List[Dict[str, Any]] = []
         self.listeners: List[asyncio.Queue[str]] = []
         self.notifier = TelegramNotifier()
         self.whatsapp_notifier = WhatsAppGroupNotifier()
+        self._sent_alert_keys: set[str] = set()
         self._lock = asyncio.Lock()
         self._running = False
         self._tasks: List[asyncio.Task[Any]] = []
@@ -915,6 +982,22 @@ class IctPaperEngine:
                 self.risk_cut_active = True
                 self.current_risk_pct = 0.5
 
+    def _enqueue_alert(
+        self,
+        alerts: List[tuple[str, str]],
+        event_type: str,
+        trade: PaperTrade,
+        spot_price: float = 0.0,
+        next_risk_pct: Optional[float] = None,
+    ) -> None:
+        dedup_key = f"{event_type}:{trade.id}"
+        if dedup_key in self._sent_alert_keys:
+            return
+        self._sent_alert_keys.add(dedup_key)
+        if len(self._sent_alert_keys) > 2000:
+            self._sent_alert_keys.clear()
+        alerts.append(format_dual_alert(event_type, trade, spot_price, next_risk_pct))
+
     async def process_tick(
         self,
         symbol: str,
@@ -924,14 +1007,17 @@ class IctPaperEngine:
         option_ltp: Optional[float] = None,
         option_delta: Optional[float] = None,
     ) -> None:
-        alerts: List[str] = []
+        alerts: List[tuple[str, str]] = []
         tick_dt = _as_ist(now)
         if symbol == "NIFTY50" and (
-            self.feed_status.get("NIFTY50") == "MARKET_CLOSED" or not is_nse_market_open(tick_dt)
+            price <= 0
+            or self.feed_status.get("NIFTY50") == "MARKET_CLOSED"
+            or not is_nse_market_open(tick_dt)
         ):
             return
         async with self._lock:
             self.prices[symbol] = price
+            self.last_price_at[symbol] = time.time()
             if candle is not None:
                 c1 = self.candles_1m[symbol]
                 if c1 and c1[-1].time_ms == candle.time_ms:
@@ -984,8 +1070,7 @@ class IctPaperEngine:
                     if t.option_sl is not None and t.option_entry is not None:
                         t.option_sl = t.option_entry
                     self._upsert_trade(t)
-                    tag = t.option_symbol or f"{t.symbol} {t.direction}"
-                    alerts.append(f"🛡️ <b>BE SHIFT</b> {tag} @ {t.entry_price:.2f} (75% target reached)")
+                    self._enqueue_alert(alerts, "BE_SHIFT", t, spot_price=price)
 
                 hit_tp = eval_px >= t.tp_price if is_long else eval_px <= t.tp_price
                 hit_sl = eval_px <= t.sl_price if is_long else eval_px >= t.sl_price
@@ -1003,9 +1088,12 @@ class IctPaperEngine:
                     self.apply_risk_governor(pnl)
                     self._upsert_trade(t)
                     self.trades[idx] = t
-                    tag = t.option_symbol or f"{t.symbol} {t.direction}"
-                    alerts.append(
-                        f"{'✅' if pnl >= 0 else '❌'} <b>{t.exit_reason}</b> {tag} @ {exit_px:.2f} | PnL: {pnl:+.2f} | Next Risk: {self.current_risk_pct:.2f}%"
+                    self._enqueue_alert(
+                        alerts,
+                        t.exit_reason,
+                        t,
+                        spot_price=price,
+                        next_risk_pct=self.current_risk_pct,
                     )
                 else:
                     t.pnl = round(fav_move * t.quantity, 2)
@@ -1014,7 +1102,14 @@ class IctPaperEngine:
             has_open = any(t.symbol == symbol and t.status == "OPEN" for t in self.trades)
             in_kz, kz_label = is_in_kill_zone(symbol, tick_dt)
             in_sb, sb_label = is_in_silver_bullet_window(symbol, tick_dt)
-            if not has_open and (in_kz or in_sb):
+            spot_is_fresh = (
+                symbol != "NIFTY50"
+                or (
+                    price > 0
+                    and (now is not None or (time.time() - self.last_price_at.get("NIFTY50", 0.0) <= NIFTY_STALE_MAX_SEC))
+                )
+            )
+            if not has_open and (in_kz or in_sb) and spot_is_fresh:
                 setup = detect_ict_fvg_setup(
                     symbol,
                     self.candles_1m[symbol],
@@ -1037,7 +1132,7 @@ class IctPaperEngine:
                         opt_sl_pts = round(setup["index_sl_points"] * delta, 2)
                         opt_sl = round(max(1.0, opt_entry - opt_sl_pts), 2)
                         opt_tp = round(opt_entry + (opt_sl_pts * 2.0), 2)
-                        lot_size = 25
+                        lot_size = NIFTY_LOT_SIZE
                         lots = math.floor((self.realized_balance * (self.current_risk_pct / 100.0)) / (max(0.01, opt_sl_pts) * lot_size))
                         if lots >= 1:
                             trade = PaperTrade(
@@ -1078,10 +1173,7 @@ class IctPaperEngine:
                                 crt_status=setup.get("crt_status"),
                                 ifvg_active=bool(setup.get("ifvg_active", False)),
                             )
-                            setup_label = f" [{trade.setup_tag}]" if trade.setup_tag else ""
-                            alerts.append(
-                                f"⚡ <b>[ICT PAPER]{setup_label} NEW ICT OPTION</b> [{trade.model}] {trade.option_symbol} ({lots}L={lots * lot_size}) @ ₹{opt_entry:.2f} | SL ₹{opt_sl:.2f} (Idx {setup['index_sl_points']}p, Δ{delta:.2f}) | TP ₹{opt_tp:.2f} | Risk {trade.risk_pct:.2f}%"
-                            )
+                            self._enqueue_alert(alerts, "NEW_OPTION", trade, spot_price=price)
                     else:
                         sl_dist = max(0.01, abs(setup["entry_price"] - setup["sl_price"]))
                         qty = round(risk_amt / sl_dist, 4)
@@ -1111,19 +1203,16 @@ class IctPaperEngine:
                             crt_status=setup.get("crt_status"),
                             ifvg_active=bool(setup.get("ifvg_active", False)),
                         )
-                        setup_label = f" [{trade.setup_tag}]" if trade.setup_tag else ""
-                        alerts.append(
-                            f"⚡ <b>[ICT PAPER]{setup_label} NEW ICT FVG</b> [{trade.model}] {trade.symbol} {trade.direction} @ {trade.entry_price:.2f} | SL {trade.sl_price:.2f} | TP {trade.tp_price:.2f} | Risk {trade.risk_pct:.2f}%"
-                        )
+                        self._enqueue_alert(alerts, "NEW_FVG", trade, spot_price=price)
 
                     if trade is not None:
                         self.trades.insert(0, trade)
                         self.trades = self.trades[:200]
                         self._upsert_trade(trade)
 
-        for msg in alerts:
-            await self.notifier.send(msg)
-            await self.whatsapp_notifier.send(msg)
+        for tg_msg, wa_msg in alerts:
+            await self.notifier.send(tg_msg)
+            await self.whatsapp_notifier.send(wa_msg)
         await self._broadcast()
 
     def get_state(self) -> Dict[str, Any]:
@@ -1227,40 +1316,92 @@ class IctPaperEngine:
                 await asyncio.sleep(backoff)
                 backoff = min(30.0, backoff * 2.0)
 
+    def _resolve_upstox_token(self) -> str:
+        token = (os.environ.get("UPSTOX_ACCESS_TOKEN") or os.environ.get("UPSTOX_ANALYTICS_TOKEN") or "").strip()
+        if token:
+            return token
+        token_file = os.environ.get("UPSTOX_TOKEN_FILE", "").strip()
+        if token_file and Path(token_file).exists():
+            try:
+                data = json.loads(Path(token_file).read_text(encoding="utf-8"))
+                return str(data.get("access_token") or data.get("token") or "").strip()
+            except Exception:
+                return ""
+        return ""
+
+    async def _fetch_nifty_yahoo_fallback(self) -> Optional[tuple[float, List[Candle]]]:
+        url = "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=1d"
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.get(url, headers={"User-Agent": "EagleBABA-ICT/1.0", "Accept": "application/json"})
+        if resp.status_code != 200:
+            return None
+        res = (resp.json().get("chart", {}).get("result") or [None])[0]
+        if not res:
+            return None
+        ts = res.get("timestamp") or []
+        q = (res.get("indicators", {}).get("quote") or [{}])[0]
+        opens, highs, lows, closes = q.get("open") or [], q.get("high") or [], q.get("low") or [], q.get("close") or []
+        candles: List[Candle] = []
+        for i, t in enumerate(ts):
+            if i >= len(opens) or opens[i] is None or highs[i] is None or lows[i] is None or closes[i] is None:
+                continue
+            candles.append(Candle(int(t) * 1000, float(opens[i]), float(highs[i]), float(lows[i]), float(closes[i]), 0.0, True))
+        meta_price = res.get("meta", {}).get("regularMarketPrice")
+        ltp = float(meta_price) if meta_price else (candles[-1].close if candles else 0.0)
+        if ltp <= 0:
+            return None
+        # Drop trailing flat LTP-only tick from 5m candle history
+        if len(candles) >= 2 and candles[-1].open == candles[-1].close == candles[-1].high == candles[-1].low:
+            candles = candles[:-1]
+        return ltp, candles
+
     async def _run_nifty_upstox_poll(self) -> None:
         while self._running:
             try:
-                token = (os.environ.get("UPSTOX_ACCESS_TOKEN") or os.environ.get("UPSTOX_ANALYTICS_TOKEN") or "").strip()
+                token = self._resolve_upstox_token()
                 dt = now_ist()
                 in_nse = is_nse_market_open(dt)
-                if not token:
-                    self.feed_status["NIFTY50"] = "TOKEN_UNSET"
-                elif not in_nse:
+                if not in_nse:
                     self.feed_status["NIFTY50"] = "MARKET_CLOSED"
                 else:
-                    url = "https://api.upstox.com/v2/market-quote/ltp?instrument_key=NSE_INDEX|Nifty%2050"
-                    async with httpx.AsyncClient(timeout=8.0) as client:
-                        resp = await client.get(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
-                    if resp.status_code == 200:
-                        data = resp.json().get("data", {})
-                        item = next(iter(data.values()), None)
-                        if item and item.get("last_price"):
-                            ltp = float(item["last_price"])
+                    upstox_ok = False
+                    if token:
+                        url = "https://api.upstox.com/v2/market-quote/ltp?instrument_key=NSE_INDEX|Nifty%2050"
+                        async with httpx.AsyncClient(timeout=8.0) as client:
+                            resp = await client.get(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+                        if resp.status_code == 200:
+                            data = resp.json().get("data", {})
+                            item = next(iter(data.values()), None)
+                            if item and item.get("last_price"):
+                                ltp = float(item["last_price"])
+                                bucket = int(time.time() // 60) * 60_000
+                                prev_c = self.candles_1m["NIFTY50"][-1] if self.candles_1m["NIFTY50"] else None
+                                if prev_c and prev_c.time_ms == bucket:
+                                    c = Candle(bucket, prev_c.open, max(prev_c.high, ltp), min(prev_c.low, ltp), ltp, 0.0, False)
+                                else:
+                                    c = Candle(bucket, ltp, ltp, ltp, ltp, 0.0, False)
+                                self.feed_status["NIFTY50"] = "LIVE_UPSTOX"
+                                await self.process_tick("NIFTY50", ltp, c)
+                                upstox_ok = True
+                        else:
+                            self.feed_status["NIFTY50"] = f"UPSTOX_HTTP_{resp.status_code}"
+                    if not upstox_ok:
+                        fb = await self._fetch_nifty_yahoo_fallback()
+                        if fb is not None:
+                            ltp, candles_5m = fb
+                            if candles_5m:
+                                self.candles_5m["NIFTY50"] = candles_5m[-60:]
+                            self.feed_status["NIFTY50"] = "LIVE_YAHOO_FALLBACK"
                             bucket = int(time.time() // 60) * 60_000
-                            prev_c = self.candles_1m["NIFTY50"][-1] if self.candles_1m["NIFTY50"] else None
-                            if prev_c and prev_c.time_ms == bucket:
-                                c = Candle(bucket, prev_c.open, max(prev_c.high, ltp), min(prev_c.low, ltp), ltp, 0.0, False)
-                            else:
-                                c = Candle(bucket, ltp, ltp, ltp, ltp, 0.0, False)
-                            self.feed_status["NIFTY50"] = "LIVE_UPSTOX"
+                            c = Candle(bucket, ltp, ltp, ltp, ltp, 0.0, False)
                             await self.process_tick("NIFTY50", ltp, c)
-                    else:
-                        self.feed_status["NIFTY50"] = f"UPSTOX_HTTP_{resp.status_code}"
+                        elif not token:
+                            self.feed_status["NIFTY50"] = "TOKEN_UNSET"
             except asyncio.CancelledError:
                 break
             except Exception as exc:
                 self.feed_status["NIFTY50"] = f"POLL_ERR ({type(exc).__name__})"
-            await asyncio.sleep(5.0)
+            await asyncio.sleep(10.0)
 
     def start(self) -> None:
         if self._running:

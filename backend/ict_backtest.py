@@ -303,7 +303,7 @@ def run_ict_backtest(
                     opt_entry = max(50.0, round(pending.atr * 4.5, 2))
                     opt_sl = round(max(1.0, opt_entry - opt_sl_pts), 2)
                     opt_tp = round(opt_entry + opt_sl_pts * rr, 2)
-                    lots = math.floor((equity * current_risk) / (max(0.01, opt_sl_pts) * 25.0))
+                    lots = math.floor((equity * current_risk) / (max(0.01, opt_sl_pts) * 65.0))
                     if lots >= 1:
                         pos = _SimPosition(
                             direction="LONG",
@@ -311,7 +311,7 @@ def run_ict_backtest(
                             sl=opt_sl,
                             initial_sl=opt_sl,
                             tp=opt_tp,
-                            qty=float(lots * 25),
+                            qty=float(lots * 65),
                             is_nifty_option=True,
                             delta_signed=0.50 if pending.direction == "BULL" else -0.50,
                             index_entry=pending.ce_entry,
