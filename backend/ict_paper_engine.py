@@ -37,6 +37,80 @@ IST = timezone(timedelta(hours=5, minutes=30))
 ASSETS = ("NIFTY50", "GOLD", "BTCUSDT")
 NIFTY_LOT_SIZE = 65
 NIFTY_STALE_MAX_SEC = 120.0
+DEFAULT_MAX_HOLD_MINUTES = 240
+DEFAULT_NOTIONAL_FEE_BPS = 0.0
+DEFAULT_HOLDING_ROLLOVER_BPS_8H = 0.0
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+        return val if math.isfinite(val) and val >= 0.0 else default
+    except ValueError:
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+        return val if val > 0 else default
+    except ValueError:
+        return default
+
+
+def compute_hold_minutes(
+    opened_at: str,
+    closed_at: Optional[str] = None,
+    reference_now: Optional[datetime] = None,
+) -> int:
+    try:
+        start_dt = _as_ist(datetime.fromisoformat(opened_at))
+    except Exception:
+        return 0
+    if closed_at:
+        try:
+            end_dt = _as_ist(datetime.fromisoformat(closed_at))
+        except Exception:
+            end_dt = _as_ist(reference_now)
+    else:
+        end_dt = _as_ist(reference_now)
+    return max(0, int((end_dt - start_dt).total_seconds() // 60))
+
+
+def compute_estimated_charges(
+    symbol: str,
+    entry_price: float,
+    quantity: float,
+    hold_minutes: int,
+    fee_bps: Optional[float] = None,
+    rollover_bps_8h: Optional[float] = None,
+) -> tuple[float, str]:
+    """
+    Transparent estimated holding/notional charge calculation for BTCUSDT & GOLD.
+    Defaults cleanly to 0 bps unless configured via PAPER_NOTIONAL_FEE_BPS / PAPER_HOLDING_ROLLOVER_BPS_8H.
+    Never distorts raw gross P&L math.
+    """
+    f_bps = fee_bps if fee_bps is not None else _env_float("PAPER_NOTIONAL_FEE_BPS", DEFAULT_NOTIONAL_FEE_BPS)
+    r_bps = rollover_bps_8h if rollover_bps_8h is not None else _env_float("PAPER_HOLDING_ROLLOVER_BPS_8H", DEFAULT_HOLDING_ROLLOVER_BPS_8H)
+
+    if symbol not in ("BTCUSDT", "GOLD"):
+        return 0.0, "0.00 (no crypto/gold rollover)"
+
+    notional = max(0.0, float(entry_price) * float(quantity))
+    if notional <= 0.0 or (f_bps <= 0.0 and r_bps <= 0.0):
+        return 0.0, "0.00 (0 bps cfg)"
+
+    round_trip_fee_rate = (2.0 * max(0.0, f_bps)) / 10_000.0
+    rollover_rate = (max(0.0, float(hold_minutes)) / 480.0) * (max(0.0, r_bps) / 10_000.0)
+    charges = round(notional * (round_trip_fee_rate + rollover_rate), 2)
+    label = f"Est. notional fee+hold ({f_bps:.1f}bps/side + {r_bps:.1f}bps/8h)"
+    return charges, label
 
 
 def now_ist() -> datetime:
@@ -155,7 +229,23 @@ class PaperTrade:
     tp1_price: Optional[float] = None
     trail_mode: Optional[str] = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(
+        self,
+        fee_bps: Optional[float] = None,
+        rollover_bps_8h: Optional[float] = None,
+        reference_now: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        hold_minutes = compute_hold_minutes(self.opened_at, self.closed_at, reference_now)
+        gross_pnl = round(float(self.pnl), 2)
+        est_charges, charges_label = compute_estimated_charges(
+            self.symbol,
+            self.entry_price,
+            self.quantity,
+            hold_minutes,
+            fee_bps=fee_bps,
+            rollover_bps_8h=rollover_bps_8h,
+        )
+        net_pnl = round(gross_pnl - est_charges, 2)
         d = asdict(self)
         d.update(
             {
@@ -173,6 +263,11 @@ class PaperTrade:
                 "ifvgActive": self.ifvg_active,
                 "tp1Price": self.tp1_price,
                 "trailMode": self.trail_mode,
+                "holdMinutes": hold_minutes,
+                "grossPnl": gross_pnl,
+                "estimatedCharges": est_charges,
+                "netPnl": net_pnl,
+                "chargesLabel": charges_label,
             }
         )
         return d
@@ -699,7 +794,14 @@ class GoldFeedAdapter:
 
 
 class IctPaperEngine:
-    def __init__(self, db_path: Optional[str] = None, initial_balance: float = 100_000.0) -> None:
+    def __init__(
+        self,
+        db_path: Optional[str] = None,
+        initial_balance: float = 100_000.0,
+        max_hold_minutes: Optional[int] = None,
+        notional_fee_bps: Optional[float] = None,
+        rollover_bps_8h: Optional[float] = None,
+    ) -> None:
         self.db_path = db_path or os.environ.get("ICT_PAPER_DB_PATH", "data/ict_paper.db")
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self.initial_balance = initial_balance
@@ -710,6 +812,9 @@ class IctPaperEngine:
         self.loss_to_recover = 0.0
         self.recovered_amount = 0.0
         self.consecutive_wins = 0
+        self.max_hold_minutes = max_hold_minutes if max_hold_minutes is not None else _env_int("PAPER_MAX_HOLD_MINUTES", DEFAULT_MAX_HOLD_MINUTES)
+        self.notional_fee_bps = notional_fee_bps if notional_fee_bps is not None else _env_float("PAPER_NOTIONAL_FEE_BPS", DEFAULT_NOTIONAL_FEE_BPS)
+        self.rollover_bps_8h = rollover_bps_8h if rollover_bps_8h is not None else _env_float("PAPER_HOLDING_ROLLOVER_BPS_8H", DEFAULT_HOLDING_ROLLOVER_BPS_8H)
 
         self.candles_1m: Dict[str, List[Candle]] = {s: [] for s in ASSETS}
         self.candles_5m: Dict[str, List[Candle]] = {s: [] for s in ASSETS}
@@ -1024,6 +1129,96 @@ class IctPaperEngine:
             self._sent_alert_keys.clear()
         alerts.append(format_dual_alert(event_type, trade, spot_price, next_risk_pct))
 
+    def _evaluate_max_hold_reason(self, trade: PaperTrade, tick_dt: datetime) -> Optional[str]:
+        if trade.status != "OPEN":
+            return None
+        ist_dt = _as_ist(tick_dt)
+        ist_mins = ist_dt.hour * 60 + ist_dt.minute
+        is_nse_session_trade = trade.symbol == "NIFTY50" or (trade.bucket or "").upper() in ("INDEX", "F&O")
+        if is_nse_session_trade and ist_dt.weekday() < 5 and ist_mins >= 15 * 60 + 25:
+            # Verify opened on or before today so intraday NSE setups do not linger past 15:25 IST
+            return "SESSION_EXIT"
+        hold_mins = compute_hold_minutes(trade.opened_at, None, ist_dt)
+        if self.max_hold_minutes > 0 and hold_mins >= self.max_hold_minutes:
+            return "TIME_EXIT"
+        return None
+
+    def _close_trade_by_policy_locked(
+        self,
+        idx: int,
+        reason: str,
+        tick_dt: datetime,
+        alerts: List[tuple[str, str]],
+        override_mark_price: Optional[float] = None,
+    ) -> None:
+        t = self.trades[idx]
+        is_long = t.direction == "LONG"
+        if override_mark_price is not None:
+            exit_px = round(float(override_mark_price), 4)
+            diff = (exit_px - t.entry_price) if is_long else (t.entry_price - exit_px)
+            pnl = round(diff * t.quantity, 2)
+        elif t.symbol in ("GOLD", "BTCUSDT") and self.prices.get(t.symbol, 0.0) > 0:
+            exit_px = round(float(self.prices[t.symbol]), 4)
+            diff = (exit_px - t.entry_price) if is_long else (t.entry_price - exit_px)
+            pnl = round(diff * t.quantity, 2)
+        else:
+            qty = max(1.0, float(t.quantity or 1.0))
+            unit_move = (t.pnl / qty) if is_long else (-t.pnl / qty)
+            exit_px = round(max(0.05, t.entry_price + unit_move), 4)
+            pnl = round(t.pnl, 2)
+
+        hold_mins = compute_hold_minutes(t.opened_at, None, tick_dt)
+        t.status = "CLOSED"
+        t.exit_price = exit_px
+        t.exit_reason = reason
+        t.pnl = pnl
+        t.closed_at = _as_ist(tick_dt).isoformat()
+        if reason not in t.rationale:
+            t.rationale = f"{t.rationale} | Auto-closed ({reason} @ {hold_mins}m)"
+        if t.strategy == "ICT":
+            self.realized_balance = round(self.realized_balance + pnl, 2)
+            self.apply_risk_governor(pnl)
+            self._enqueue_alert(
+                alerts,
+                reason,
+                t,
+                spot_price=self.prices.get(t.symbol, 0.0),
+                next_risk_pct=self.current_risk_pct,
+            )
+        self._upsert_trade(t)
+        self.trades[idx] = t
+
+    async def enforce_max_hold_policy(self, now: Optional[datetime] = None) -> int:
+        """Close any stale OPEN trades exceeding max_hold_minutes or NSE 15:25 IST session close."""
+        tick_dt = _as_ist(now)
+        alerts: List[tuple[str, str]] = []
+        closed_count = 0
+        async with self._lock:
+            for idx, t in enumerate(self.trades):
+                if t.status != "OPEN":
+                    continue
+                reason = self._evaluate_max_hold_reason(t, tick_dt)
+                if reason:
+                    self._close_trade_by_policy_locked(idx, reason, tick_dt, alerts)
+                    closed_count += 1
+        for tg_msg, wa_msg in alerts:
+            await self.notifier.send(tg_msg)
+            await self.whatsapp_notifier.send(wa_msg)
+        if closed_count > 0:
+            await self._broadcast()
+        return closed_count
+
+    async def _run_max_hold_watchdog(self) -> None:
+        while self._running:
+            try:
+                await asyncio.sleep(60.0)
+                if self._running:
+                    await self.enforce_max_hold_policy()
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                logger.warning("Max-hold watchdog iteration error: %s", type(exc).__name__)
+
     async def process_tick(
         self,
         symbol: str,
@@ -1123,6 +1318,15 @@ class IctPaperEngine:
                     )
                 else:
                     t.pnl = round(fav_move * t.quantity, 2)
+                    policy_reason = self._evaluate_max_hold_reason(t, tick_dt)
+                    if policy_reason:
+                        self._close_trade_by_policy_locked(
+                            idx,
+                            policy_reason,
+                            tick_dt,
+                            alerts,
+                            override_mark_price=eval_px,
+                        )
 
             # 2. Check new FVG setup if no open ICT trade on symbol & in Kill Zone
             has_open = any(t.symbol == symbol and t.status == "OPEN" and t.strategy == "ICT" for t in self.trades)
@@ -1410,7 +1614,17 @@ class IctPaperEngine:
             "recoveredAmount": round(self.recovered_amount, 2),
             "consecutiveWins": self.consecutive_wins,
             "winRatePct": round((wins_all / (wins_all + losses_all)) * 100, 1) if (wins_all + losses_all) > 0 else 0.0,
-            "trades": [t.to_dict() for t in self.trades],
+            "maxHoldMinutes": self.max_hold_minutes,
+            "notionalFeeBps": self.notional_fee_bps,
+            "rolloverBps8h": self.rollover_bps_8h,
+            "trades": [
+                t.to_dict(
+                    fee_bps=self.notional_fee_bps,
+                    rollover_bps_8h=self.rollover_bps_8h,
+                    reference_now=dt,
+                )
+                for t in self.trades
+            ],
             "equityHistory": self.equity_history,
             "perAsset": per_asset,
             "updatedAt": dt.isoformat(),
@@ -1689,6 +1903,7 @@ class IctPaperEngine:
             asyncio.create_task(self._run_binance_ws("BTCUSDT", "wss://stream.binance.com:9443/ws/btcusdt@kline_1m")),
             asyncio.create_task(self._run_binance_ws(GoldFeedAdapter.SYMBOL, GoldFeedAdapter.WS_URL)),
             asyncio.create_task(self._run_nifty_upstox_poll()),
+            asyncio.create_task(self._run_max_hold_watchdog()),
         ]
 
     async def stop(self) -> None:

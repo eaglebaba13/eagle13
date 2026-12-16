@@ -1,5 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Activity, ShieldCheck, TrendingUp } from "lucide-react";
+import {
+  buildTradeLogicSummary,
+  formatHoldDuration,
+  formatIstTimestamp,
+} from "@/lib/analytics/paperJournalFormatters";
 
 export interface IctPaperTrade {
   readonly id: string;
@@ -41,6 +46,11 @@ export interface IctPaperTrade {
   readonly bucket?: string | null;
   readonly tp1Price?: number | null;
   readonly trailMode?: string | null;
+  readonly holdMinutes?: number;
+  readonly grossPnl?: number;
+  readonly estimatedCharges?: number;
+  readonly netPnl?: number;
+  readonly chargesLabel?: string;
 }
 
 export interface IctAssetMetric {
@@ -72,6 +82,9 @@ export interface IctPaperState {
   readonly recoveredAmount: number;
   readonly consecutiveWins: number;
   readonly winRatePct: number;
+  readonly maxHoldMinutes?: number;
+  readonly notionalFeeBps?: number;
+  readonly rolloverBps8h?: number;
   readonly trades: readonly IctPaperTrade[];
   readonly equityHistory: readonly {
     readonly timestamp: string;
@@ -101,6 +114,7 @@ export function ICTPaperTradingDashboard({
   const [assetFilter, setAssetFilter] = useState<string>("ALL");
   const [modelFilter, setModelFilter] = useState<string>("ALL");
   const [strategyFilter, setStrategyFilter] = useState<"ALL" | "ICT" | "SCREENER_1M">("ALL");
+  const [expandedTradeIds, setExpandedTradeIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     let closed = false;
@@ -473,84 +487,144 @@ export function ICTPaperTradingDashboard({
               <tr>
                 <th className="px-3 py-2">SYMBOL</th>
                 <th className="px-3 py-2">MODEL / DIR</th>
-                <th className="px-3 py-2">ENTRY</th>
-                <th className="px-3 py-2">SL (BE)</th>
-                <th className="px-3 py-2">TP</th>
+                <th className="px-3 py-2">TIME / HOLD (IST)</th>
+                <th className="px-3 py-2">ENTRY / SL / TP</th>
                 <th className="px-3 py-2">RISK %</th>
                 <th className="px-3 py-2">STATUS</th>
-                <th className="px-3 py-2 text-right">P&amp;L</th>
-                <th className="px-3 py-2">RATIONALE</th>
+                <th className="px-3 py-2 text-right">GROSS / NET P&amp;L</th>
+                <th className="px-3 py-2">TRADE LOGIC &amp; EXIT RULE</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
               {visibleTrades.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="px-3 py-6 text-center text-zinc-500">
+                  <td colSpan={8} className="px-3 py-6 text-center text-zinc-500">
                     Monitoring live feeds for Kill Zone + Liquidity Sweep + FVG setups…
                   </td>
                 </tr>
               ) : (
-                visibleTrades.map((t) => (
-                  <tr key={t.id} className="hover:bg-white/5">
-                    <td className="px-3 py-2 font-bold text-zinc-100">
-                      <div>{t.optionSymbol ?? t.symbol}</div>
-                      {t.optionSymbol && (
-                        <div className="text-[9px] text-zinc-400 font-normal">
-                          Δ{fmtNum(t.delta, 2)} · Idx SL {fmtNum(t.indexSlPoints, 1)}p · {t.lots ?? 1}L ({t.quantity} qty)
+                visibleTrades.map((t) => {
+                  const entryIst = formatIstTimestamp(t.opened_at);
+                  const exitIst = t.closed_at ? formatIstTimestamp(t.closed_at) : "—";
+                  const holdStr = formatHoldDuration(t.opened_at, t.closed_at, t.holdMinutes);
+                  const grossPnl = t.grossPnl ?? t.pnl;
+                  const estCharges = t.estimatedCharges ?? 0;
+                  const netPnl = t.netPnl ?? grossPnl - estCharges;
+                  const logic = buildTradeLogicSummary({
+                    ...t,
+                    maxHoldMinutes: state?.maxHoldMinutes ?? 240,
+                  });
+                  const isExpanded = Boolean(expandedTradeIds[t.id]);
+                  const isTimeOrSessionExit =
+                    t.exit_reason === "TIME_EXIT" || t.exit_reason === "SESSION_EXIT";
+
+                  return (
+                    <tr key={t.id} className="hover:bg-white/5 align-top">
+                      <td className="px-3 py-2.5 font-bold text-zinc-100">
+                        <div>{t.optionSymbol ?? t.symbol}</div>
+                        {t.optionSymbol && (
+                          <div className="text-[9px] text-zinc-400 font-normal">
+                            Δ{fmtNum(t.delta, 2)} · Idx SL {fmtNum(t.indexSlPoints, 1)}p · {t.lots ?? 1}L ({t.quantity} qty)
+                          </div>
+                        )}
+                        {t.strategy === "SCREENER_1M" && (
+                          <div className="text-[9px] text-emerald-300 font-normal">
+                            SCREENER 1M{t.bucket ? ` · ${t.bucket}` : ""} · 1m 5/15 EMA
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span className={t.optionType === "PE" || t.direction === "SHORT" ? "text-rose-300 font-bold" : "text-emerald-300 font-bold"}>
+                          {t.optionType ?? t.direction}
+                        </span>{" "}
+                        <span className="text-zinc-500">· {t.model}</span>
+                        {t.setupTag && (
+                          <div className="mt-1">
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold border bg-[#141b26] text-cyan-300 border-cyan-500/30">
+                              {t.setupTag}
+                            </span>
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-[10px]">
+                        <div className="text-zinc-200">In: {entryIst}</div>
+                        <div className="text-zinc-400">Out: {exitIst}</div>
+                        <div className="text-cyan-300 font-bold mt-0.5">Hold: {holdStr}</div>
+                      </td>
+                      <td className="px-3 py-2.5 text-[10px]">
+                        <div className="text-zinc-100 font-bold">Entry: {fmtNum(t.entry_price)}</div>
+                        <div className="text-zinc-400">
+                          SL: {fmtNum(t.sl_price)}{" "}
+                          {t.be_moved && <span className="text-emerald-400 font-bold">(BE)</span>}
                         </div>
-                      )}
-                      {t.strategy === "SCREENER_1M" && (
-                        <div className="text-[9px] text-emerald-300 font-normal">
-                          SCREENER 1M{t.bucket ? ` · ${t.bucket}` : ""} · 1m 5/15 EMA
+                        <div className="text-zinc-300">
+                          TP: {fmtNum(t.tp_price)}
+                          {t.tp1Price != null ? ` (TP1: ${fmtNum(t.tp1Price)})` : ""}
                         </div>
-                      )}
-                    </td>
-                    <td className="px-3 py-2">
-                      <span className={t.optionType === "PE" || t.direction === "SHORT" ? "text-rose-300 font-bold" : "text-emerald-300 font-bold"}>
-                        {t.optionType ?? t.direction}
-                      </span>{" "}
-                      <span className="text-zinc-500">· {t.model}</span>
-                      {t.setupTag && (
-                        <span className="ml-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold border bg-[#141b26] text-cyan-300 border-cyan-500/30">
-                          {t.setupTag}
+                      </td>
+                      <td className="px-3 py-2.5">{fmtNum(t.risk_pct, 2)}%</td>
+                      <td className="px-3 py-2.5">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                            t.status === "OPEN"
+                              ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/35"
+                              : isTimeOrSessionExit
+                                ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
+                                : netPnl >= 0
+                                  ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                                  : "bg-rose-500/15 text-rose-300 border-rose-500/35"
+                          }`}
+                        >
+                          {t.status}
+                          {t.exit_reason ? ` · ${t.exit_reason}` : ""}
                         </span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2">{fmtNum(t.entry_price)}</td>
-                    <td className="px-3 py-2">
-                      {fmtNum(t.sl_price)} {t.be_moved && <span className="text-emerald-400 font-bold">(BE)</span>}
-                    </td>
-                    <td className="px-3 py-2">
-                      <div>{fmtNum(t.tp_price)}</div>
-                      {t.tp1Price != null && (
-                        <div className="text-[9px] text-zinc-400">
-                          TP1 (1.5R): {fmtNum(t.tp1Price)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <div className={`font-bold ${grossPnl >= 0 ? "text-emerald-300" : "text-rose-300"}`}>
+                          Gross: {grossPnl >= 0 ? "+" : ""}{fmtNum(grossPnl)}
                         </div>
-                      )}
-                    </td>
-                    <td className="px-3 py-2">{fmtNum(t.risk_pct, 2)}%</td>
-                    <td className="px-3 py-2">
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
-                          t.status === "OPEN"
-                            ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/35"
-                            : t.pnl >= 0
-                              ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
-                              : "bg-rose-500/15 text-rose-300 border-rose-500/35"
-                        }`}
-                      >
-                        {t.status}
-                        {t.exit_reason ? ` · ${t.exit_reason}` : ""}
-                      </span>
-                    </td>
-                    <td className={`px-3 py-2 text-right font-bold ${t.pnl >= 0 ? "text-emerald-300" : "text-rose-300"}`}>
-                      {t.pnl >= 0 ? "+" : ""}{fmtNum(t.pnl)}
-                    </td>
-                    <td className="px-3 py-2 text-zinc-400 max-w-xs truncate" title={t.rationale}>
-                      {t.rationale}
-                    </td>
-                  </tr>
-                ))
+                        <div className={`text-[10px] font-bold ${netPnl >= 0 ? "text-emerald-200" : "text-rose-200"}`}>
+                          Net: {netPnl >= 0 ? "+" : ""}{fmtNum(netPnl)}
+                        </div>
+                        <div className="text-[9px] text-zinc-500" title={t.chargesLabel ?? "0.00 (0 bps cfg)"}>
+                          Est. charges: {fmtNum(estCharges)}
+                          {estCharges === 0 ? " (0 bps)" : ""}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-zinc-300 whitespace-normal min-w-[260px] max-w-md text-[10px] leading-relaxed">
+                        <div>
+                          <span className="text-zinc-500 font-bold uppercase text-[9px]">Trigger: </span>
+                          <span>{logic.setupTrigger}</span>
+                        </div>
+                        <div className="mt-0.5 text-zinc-400">
+                          <span className="text-zinc-500 font-bold uppercase text-[9px]">Rule: </span>
+                          <span>{logic.riskExitRule}</span>
+                        </div>
+                        {logic.rawDetail && (
+                          <div className="mt-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedTradeIds((prev) => ({
+                                  ...prev,
+                                  [t.id]: !prev[t.id],
+                                }))
+                              }
+                              className="text-[9px] text-cyan-400 hover:text-cyan-300 cursor-pointer underline"
+                            >
+                              {isExpanded ? "Hide full rationale" : "Show full rationale"}
+                            </button>
+                            {isExpanded && (
+                              <div className="mt-1 p-1.5 rounded bg-[#090c10] border border-white/10 text-zinc-400 break-words">
+                                {logic.rawDetail}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

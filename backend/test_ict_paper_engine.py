@@ -10,9 +10,12 @@ from ict_paper_engine import (
     Candle,
     IctPaperEngine,
     NIFTY_LOT_SIZE,
+    PaperTrade,
     TelegramNotifier,
     WhatsAppGroupNotifier,
     classify_amd_phase,
+    compute_estimated_charges,
+    compute_hold_minutes,
     detect_crt_setup,
     detect_ict_fvg_setup,
     detect_ifvg_setup,
@@ -606,6 +609,97 @@ class IctPaperEngineTests(unittest.TestCase):
                 self.assertEqual(state["trades"][0]["exit_reason"], "TP2_HIT")
 
             asyncio.run(scenario())
+
+    def test_estimated_holding_charges_and_max_hold_session_exit(self):
+        # 1. Charges default cleanly to 0 bps unless configured, and compute transparently for BTCUSDT/GOLD
+        ch_zero, lbl_zero = compute_estimated_charges("BTCUSDT", 50_000.0, 0.1, 240, fee_bps=0.0, rollover_bps_8h=0.0)
+        self.assertEqual(ch_zero, 0.0)
+        self.assertIn("0 bps cfg", lbl_zero)
+
+        # Notional = 50,000 * 0.2 = 10,000; 5 bps/side => 10 bps = 10.0; 2 bps/8h over 480m (8h) = 2.0 => 12.00
+        ch_cfg, lbl_cfg = compute_estimated_charges("GOLD", 2500.0, 4.0, 480, fee_bps=5.0, rollover_bps_8h=2.0)
+        self.assertAlmostEqual(ch_cfg, 12.0, places=2)
+        self.assertIn("5.0bps/side", lbl_cfg)
+
+        # 2. Max-hold TIME_EXIT & NSE SESSION_EXIT policy
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "ict_max_hold.db")
+            eng = IctPaperEngine(
+                db_path=db,
+                initial_balance=100_000.0,
+                max_hold_minutes=240,
+                notional_fee_bps=5.0,
+                rollover_bps_8h=2.0,
+            )
+            t_open_btc = datetime(2026, 12, 16, 10, 0, tzinfo=IST)
+            t_open_nse = datetime(2026, 12, 16, 14, 45, tzinfo=IST)
+            btc_trade = PaperTrade(
+                id="ict-BTCUSDT-stale1",
+                symbol="BTCUSDT",
+                model="ICT Model 12",
+                direction="LONG",
+                entry_price=50000.0,
+                sl_price=49500.0,
+                initial_sl_price=49500.0,
+                tp_price=51000.0,
+                risk_pct=1.0,
+                risk_amount=1000.0,
+                quantity=0.2,
+                status="OPEN",
+                be_moved=False,
+                exit_price=None,
+                exit_reason=None,
+                pnl=100.0,
+                kill_zone="London Kill Zone (12:30-15:30 IST)",
+                rationale="Liquidity sweep low + FVG entry",
+                opened_at=t_open_btc.isoformat(),
+                closed_at=None,
+                strategy="ICT",
+            )
+            eng.prices["BTCUSDT"] = 50200.0  # +40.0 gross pnl on 0.2 qty
+            eng.trades.append(btc_trade)
+
+            async def run_policy():
+                await eng.sync_screener_trade(
+                    {
+                        "tradeId": "scr1m-CESC-B-2001",
+                        "symbol": "CESC",
+                        "bucket": "F&O",
+                        "direction": "BULLISH_REVERSAL",
+                        "entryPrice": 127.0,
+                        "slPrice": 125.0,
+                        "tp1Price": 130.0,
+                        "tp2Price": 132.0,
+                        "status": "OPEN",
+                        "beMoved": False,
+                        "livePrice": 128.5,
+                        "openedAt": t_open_nse.isoformat(),
+                    }
+                )
+                # At 15:26 IST: BTCUSDT has been open 326m (>240m => TIME_EXIT); CESC NSE F&O hits >=15:25 IST (SESSION_EXIT)
+                check_dt = datetime(2026, 12, 16, 15, 26, tzinfo=IST)
+                closed_cnt = await eng.enforce_max_hold_policy(now=check_dt)
+                self.assertEqual(closed_cnt, 2)
+
+                state = eng.get_state()
+                by_id = {tr["id"]: tr for tr in state["trades"]}
+                self.assertEqual(by_id["ict-BTCUSDT-stale1"]["status"], "CLOSED")
+                self.assertEqual(by_id["ict-BTCUSDT-stale1"]["exit_reason"], "TIME_EXIT")
+                self.assertEqual(by_id["ict-BTCUSDT-stale1"]["grossPnl"], 40.0)
+                self.assertGreater(by_id["ict-BTCUSDT-stale1"]["estimatedCharges"], 0.0)
+                self.assertAlmostEqual(
+                    by_id["ict-BTCUSDT-stale1"]["netPnl"],
+                    round(40.0 - by_id["ict-BTCUSDT-stale1"]["estimatedCharges"], 2),
+                    places=2,
+                )
+                self.assertEqual(by_id["ict-BTCUSDT-stale1"]["holdMinutes"], 326)
+
+                self.assertEqual(by_id["scr1m-CESC-B-2001"]["status"], "CLOSED")
+                self.assertEqual(by_id["scr1m-CESC-B-2001"]["exit_reason"], "SESSION_EXIT")
+                # Screener exit must NOT affect ICT realizedBalance (100000 + 40.0 BTCUSDT = 100040.0)
+                self.assertEqual(state["realizedBalance"], 100_040.0)
+
+            asyncio.run(run_policy())
 
 
 if __name__ == "__main__":
