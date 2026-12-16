@@ -412,41 +412,51 @@ function IntradayReversalScreenerPage() {
                         )}
                       </td>
                       <td className="px-3 py-2.5">
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
-                            row.emaStatus === "CONFIRMED_BUY"
-                              ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
-                              : row.emaStatus === "CONFIRMED_SELL"
-                                ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
-                                : row.emaStatus === "WATCH_1M_EMA"
-                                  ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
-                                  : "bg-[#141b26] text-zinc-400 border-white/10"
-                          }`}
-                        >
-                          {row.emaStatus}
-                        </span>
-                        {row.suggestedSl !== null && (
-                          <span className="ml-2 text-[10px] text-zinc-400">
-                            SL {fmt(row.suggestedSl)} ({fmt(row.slDistance)}
-                            {row.slGuardrailFlag && row.slGuardrailFlag !== "OK"
-                              ? ` · ${row.slGuardrailFlag}`
-                              : ""}
-                            )
-                          </span>
+                        {row.marketStatus === "UNAVAILABLE" ? (
+                          <span className="text-zinc-500">—</span>
+                        ) : (
+                          <>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                                row.emaStatus === "CONFIRMED_BUY"
+                                  ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                                  : row.emaStatus === "CONFIRMED_SELL"
+                                    ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
+                                    : row.emaStatus === "WATCH_1M_EMA"
+                                      ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
+                                      : "bg-[#141b26] text-zinc-400 border-white/10"
+                              }`}
+                            >
+                              {row.emaStatus}
+                            </span>
+                            {row.suggestedSl !== null && (
+                              <span className="ml-2 text-[10px] text-zinc-400">
+                                SL {fmt(row.suggestedSl)} ({fmt(row.slDistance)}
+                                {row.slGuardrailFlag && row.slGuardrailFlag !== "OK"
+                                  ? ` · ${row.slGuardrailFlag}`
+                                  : ""}
+                                )
+                              </span>
+                            )}
+                          </>
                         )}
                       </td>
                       <td className="px-3 py-2.5">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[9px] font-bold border ${
-                            row.reversalDirection === "BULLISH_REVERSAL"
-                              ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
-                              : row.reversalDirection === "BEARISH_REVERSAL"
-                                ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
-                                : "bg-[#141b26] text-zinc-500 border-white/10"
-                          }`}
-                        >
-                          {row.reversalDirection.replace("_", " ")}
-                        </span>
+                        {row.marketStatus === "UNAVAILABLE" ? (
+                          <span className="text-zinc-500">—</span>
+                        ) : (
+                          <span
+                            className={`px-2 py-0.5 rounded text-[9px] font-bold border ${
+                              row.reversalDirection === "BULLISH_REVERSAL"
+                                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                                : row.reversalDirection === "BEARISH_REVERSAL"
+                                  ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
+                                  : "bg-[#141b26] text-zinc-500 border-white/10"
+                            }`}
+                          >
+                            {row.reversalDirection.replace("_", " ")}
+                          </span>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-right">
                         <Link

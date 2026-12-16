@@ -40,7 +40,9 @@ const UPSTOX_INDEX_KEYS: Readonly<Record<string, string>> = {
 const UPSTOX_EQUITY_KEYS = upstoxEquityKeysRaw as Readonly<Record<string, string>>;
 
 const UPSTOX_EQUITY_KEY_OVERRIDES: Readonly<Record<string, string>> = {
+  BSOFT: "NSE_EQ|INE836A01035",
   GUJGASLTD: "NSE_EQ|INE844O01030",
+  HINDPETRO: "NSE_EQ|INE094A01015",
   ICICIPRULI: "NSE_EQ|INE726G01019",
   LTIM: "NSE_EQ|INE214T01019",
 };

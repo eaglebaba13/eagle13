@@ -130,6 +130,8 @@ const EXTENDED_NSE_FNO_SYMBOLS: readonly [string, string][] = [
 
 const SYMBOL_NORMALIZATION_MAP: Readonly<Record<string, { symbol: string; displayName?: string }>> = {
   AMARAJABAT: { symbol: "ARE&M", displayName: "Amara Raja Energy" },
+  BIRLASOFT: { symbol: "BSOFT", displayName: "Birlasoft Ltd" },
+  HPCL: { symbol: "HINDPETRO", displayName: "Hindustan Petroleum" },
   "L&TFH": { symbol: "LTF", displayName: "L&T Finance" },
   MPHTASIS: { symbol: "MPHASIS", displayName: "Mphasis" },
   PEL: { symbol: "PIRAMALFIN", displayName: "Piramal Finance" },
