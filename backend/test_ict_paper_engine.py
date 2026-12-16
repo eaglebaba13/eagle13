@@ -701,6 +701,93 @@ class IctPaperEngineTests(unittest.TestCase):
 
             asyncio.run(run_policy())
 
+    def test_ifvg_confirmation_gating_reentry_cooldown_and_default_btc_gold_charges(self):
+        base = 1_700_000_000_000
+        # 1a. Weak single-bar IFVG without MSS/CRT or outside Kill Zone is gated
+        choppy_ifvg = [
+            Candle(base + 0 * 300_000, 90120, 90150, 90090, 90105),  # high=90150 sets recent_swing_high > last.close
+            Candle(base + 1 * 300_000, 90105, 90130, 90080, 90090),
+            Candle(base + 2 * 300_000, 90090, 90100, 90040, 90055),
+            Candle(base + 3 * 300_000, 90055, 90070, 90030, 90045),  # bearish FVG [90070, 90080]
+            Candle(base + 4 * 300_000, 90075, 90115, 90070, 90110),  # closes > 90080, but BELOW swing high 90130 (no MSS/CRT)
+        ]
+        self.assertIsNone(detect_ifvg_setup("BTCUSDT", choppy_ifvg, 90110.0, "London Kill Zone"))
+        self.assertIsNone(detect_ifvg_setup("BTCUSDT", choppy_ifvg, 90110.0, "Outside London/NY Kill Zones"))
+
+        # 1b. Full displacement close breaking swing high + buffered structural SL (>=0.15% on BTC)
+        confirmed_ifvg = choppy_ifvg[:-1] + [Candle(base + 4 * 300_000, 90075, 90145, 90072, 90140)]
+        res = detect_ifvg_setup("BTCUSDT", confirmed_ifvg, 90140.0, "London Kill Zone")
+        self.assertIsNotNone(res)
+        assert res is not None
+        self.assertEqual(res["setup_tag"], "ICT_IFVG")
+        self.assertGreaterEqual(res["entry_price"] - res["sl_price"], round(90140.0 * 0.0015, 2) - 0.1)
+
+        # 2. Per-(symbol, model, direction) 15-minute cooldown prevents rapid stacked SL losses
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "ict_cooldown.db")
+            eng = IctPaperEngine(db_path=db, initial_balance=100_000.0, reentry_cooldown_minutes=15)
+            for i in range(9):
+                c = Candle(base + i * 300_000, 95000, 95080, 94950, 95020)
+                eng.candles_5m["BTCUSDT"].append(c)
+                eng.candles_1m["BTCUSDT"].append(c)
+            c1 = Candle(base + 9 * 300_000, 94980, 95040, 94900, 95010)
+            c2 = Candle(base + 10 * 300_000, 95010, 95070, 94960, 95030)
+            c3 = Candle(base + 11 * 300_000, 95020, 95140, 95000, 95120)
+            for c in (c1, c2):
+                eng.candles_5m["BTCUSDT"].append(c)
+                eng.candles_1m["BTCUSDT"].append(c)
+
+            # Seed an SL_HIT closed trade on (BTCUSDT, ICT Model 11 (Sweep + MSS), LONG) at 13:00 IST
+            eng.trades.append(
+                PaperTrade(
+                    id="ict-BTCUSDT-prev-sl",
+                    symbol="BTCUSDT",
+                    model="ICT Model 11 (Sweep + MSS)",
+                    direction="LONG",
+                    entry_price=95000.0,
+                    sl_price=94800.0,
+                    initial_sl_price=94800.0,
+                    tp_price=95500.0,
+                    risk_pct=1.0,
+                    risk_amount=1000.0,
+                    quantity=0.5,
+                    status="CLOSED",
+                    be_moved=False,
+                    exit_price=94800.0,
+                    exit_reason="SL_HIT",
+                    pnl=-100.0,
+                    kill_zone="London Kill Zone (12:30-15:30 IST)",
+                    rationale="Prior SL_HIT",
+                    opened_at=datetime(2026, 12, 16, 12, 50, tzinfo=IST).isoformat(),
+                    closed_at=datetime(2026, 12, 16, 13, 0, tzinfo=IST).isoformat(),
+                    strategy="ICT",
+                )
+            )
+
+            async def run_cd():
+                # 5 minutes after SL_HIT (within 15m cooldown) -> blocked
+                await eng.process_tick("BTCUSDT", 95120.0, c3, now=datetime(2026, 12, 16, 13, 5, tzinfo=IST))
+                state_blocked = eng.get_state()
+                self.assertEqual(len(state_blocked["trades"]), 1)
+                self.assertTrue(str(state_blocked["perAsset"]["BTCUSDT"]["lastGatedReason"]).startswith("COOLDOWN_"))
+
+                # Verify default estimated charges & Net P&L = Gross - Est. Charges on BTCUSDT trade
+                prev_row = state_blocked["trades"][0]
+                self.assertGreater(prev_row["estimatedCharges"], 0.0)
+                self.assertEqual(prev_row["grossPnl"], -100.0)
+                self.assertAlmostEqual(
+                    prev_row["netPnl"],
+                    round(prev_row["grossPnl"] - prev_row["estimatedCharges"], 2),
+                    places=2,
+                )
+                self.assertIn("Est. paper assumption", prev_row["chargesLabel"])
+
+                # 16 minutes after SL_HIT -> cooldown elapsed, new entry permitted
+                await eng.process_tick("BTCUSDT", 95120.0, c3, now=datetime(2026, 12, 16, 13, 16, tzinfo=IST))
+                self.assertEqual(len(eng.get_state()["trades"]), 2)
+
+            asyncio.run(run_cd())
+
 
 if __name__ == "__main__":
     unittest.main()

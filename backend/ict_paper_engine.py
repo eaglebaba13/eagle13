@@ -38,8 +38,9 @@ ASSETS = ("NIFTY50", "GOLD", "BTCUSDT")
 NIFTY_LOT_SIZE = 65
 NIFTY_STALE_MAX_SEC = 120.0
 DEFAULT_MAX_HOLD_MINUTES = 240
-DEFAULT_NOTIONAL_FEE_BPS = 0.0
-DEFAULT_HOLDING_ROLLOVER_BPS_8H = 0.0
+DEFAULT_REENTRY_COOLDOWN_MINUTES = 15
+DEFAULT_NOTIONAL_FEE_BPS = 4.0
+DEFAULT_HOLDING_ROLLOVER_BPS_8H = 1.0
 
 
 def _env_float(name: str, default: float) -> float:
@@ -93,7 +94,8 @@ def compute_estimated_charges(
 ) -> tuple[float, str]:
     """
     Transparent estimated holding/notional charge calculation for BTCUSDT & GOLD.
-    Defaults cleanly to 0 bps unless configured via PAPER_NOTIONAL_FEE_BPS / PAPER_HOLDING_ROLLOVER_BPS_8H.
+    Defaults to conservative paper assumptions (4.0 bps/side notional fee + 1.0 bps/8h rollover)
+    and can be overridden via PAPER_NOTIONAL_FEE_BPS / PAPER_HOLDING_ROLLOVER_BPS_8H.
     Never distorts raw gross P&L math.
     """
     f_bps = fee_bps if fee_bps is not None else _env_float("PAPER_NOTIONAL_FEE_BPS", DEFAULT_NOTIONAL_FEE_BPS)
@@ -109,7 +111,7 @@ def compute_estimated_charges(
     round_trip_fee_rate = (2.0 * max(0.0, f_bps)) / 10_000.0
     rollover_rate = (max(0.0, float(hold_minutes)) / 480.0) * (max(0.0, r_bps) / 10_000.0)
     charges = round(notional * (round_trip_fee_rate + rollover_rate), 2)
-    label = f"Est. notional fee+hold ({f_bps:.1f}bps/side + {r_bps:.1f}bps/8h)"
+    label = f"Est. paper assumption ({f_bps:.1f}bps/side + {r_bps:.1f}bps/8h)"
     return charges, label
 
 
@@ -293,6 +295,13 @@ def select_nifty_option_strike(spot: float, is_bullish: bool) -> tuple[int, str]
     return strike, "PE"
 
 
+def _structural_sl_buffer(symbol: str, current_price: float, bars: List[Candle]) -> float:
+    atr_14 = compute_atr_14(bars)
+    if symbol == "NIFTY50":
+        return round(max(2.0, 0.25 * atr_14), 2)
+    return round(max(current_price * 0.0012, 0.5 * atr_14), 2)
+
+
 def _build_setup_result(
     symbol: str,
     model_base: str,
@@ -326,13 +335,19 @@ def _build_setup_result(
             "kill_zone": kill_zone,
             "rationale": f"{rationale} -> Buy {strike} {opt_type}",
         }
+    atr_14 = compute_atr_14(bars)
+    min_sl_dist = max(current_price * 0.0015, 0.75 * atr_14)
+    effective_sl = raw_sl_price
+    if sl_dist < min_sl_dist:
+        sl_dist = round(min_sl_dist, 2)
+        effective_sl = round(current_price - sl_dist if is_bullish else current_price + sl_dist, 2)
     tp_price = round(current_price + sl_dist * 2.5 if is_bullish else current_price - sl_dist * 2.5, 2)
     return {
         "symbol": symbol,
         "model": model_base,
         "direction": "LONG" if is_bullish else "SHORT",
         "entry_price": round(current_price, 2),
-        "sl_price": raw_sl_price,
+        "sl_price": effective_sl,
         "tp_price": tp_price,
         "kill_zone": kill_zone,
         "rationale": rationale,
@@ -362,7 +377,7 @@ def detect_unicorn_setup(
     if swept_low and bull_fvg and breaker.close < breaker.open and c2.close > breaker.high and current_price >= c1.high:
         fvg_low, fvg_high = c1.high, c3.low
         if max(breaker.low, fvg_low) <= min(breaker.high, fvg_high):
-            sl_price = round(min(c1.low, c2.low, breaker.low) - (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+            sl_price = round(min(c1.low, c2.low, breaker.low) - _structural_sl_buffer(symbol, current_price, bars), 2)
             return _build_setup_result(
                 symbol,
                 "ICT Unicorn (Breaker + FVG)",
@@ -380,7 +395,7 @@ def detect_unicorn_setup(
     if swept_high and bear_fvg and breaker.close > breaker.open and c2.close < breaker.low and current_price <= c1.low:
         fvg_low, fvg_high = c3.high, c1.low
         if max(breaker.low, fvg_low) <= min(breaker.high, fvg_high):
-            sl_price = round(max(c1.high, c2.high, breaker.high) + (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+            sl_price = round(max(c1.high, c2.high, breaker.high) + _structural_sl_buffer(symbol, current_price, bars), 2)
             return _build_setup_result(
                 symbol,
                 "ICT Unicorn (Breaker + FVG)",
@@ -415,7 +430,7 @@ def detect_model11_mss_setup(
     # Bullish Sweep + MSS: sweep prior_low then close above displacement swing high
     swing_high = max(b.high for b in sweep_bars)
     if min(b.low for b in sweep_bars) <= prior_low and mss.close > mss.open and mss.close > swing_high:
-        sl_price = round(min(min(b.low for b in sweep_bars), mss.low) - (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+        sl_price = round(min(min(b.low for b in sweep_bars), mss.low) - _structural_sl_buffer(symbol, current_price, bars), 2)
         return _build_setup_result(
             symbol,
             "ICT Model 11 (Sweep + MSS)",
@@ -430,7 +445,7 @@ def detect_model11_mss_setup(
     # Bearish Sweep + MSS: sweep prior_high then close below displacement swing low
     swing_low = min(b.low for b in sweep_bars)
     if max(b.high for b in sweep_bars) >= prior_high and mss.close < mss.open and mss.close < swing_low:
-        sl_price = round(max(max(b.high for b in sweep_bars), mss.high) + (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+        sl_price = round(max(max(b.high for b in sweep_bars), mss.high) + _structural_sl_buffer(symbol, current_price, bars), 2)
         return _build_setup_result(
             symbol,
             "ICT Model 11 (Sweep + MSS)",
@@ -468,20 +483,43 @@ def detect_ifvg_setup(
     bars: List[Candle],
     current_price: float,
     kill_zone: str,
+    crt_status: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    """IFVG: Prior 3-candle FVG invalidated by a full candle body close beyond the gap."""
+    """
+    IFVG: Prior 3-candle FVG invalidated by a full candle body close beyond the gap,
+    requiring active Kill Zone + displacement body (>=45% range) + directional structure/MSS or CRT sweep confirmation.
+    """
     if len(bars) < 5 or current_price <= 0:
         return None
+    kz_lower = (kill_zone or "").lower()
+    if kz_lower.startswith("outside") or kz_lower.endswith("closed"):
+        return None
     last = bars[-1]
+    last_body = abs(last.close - last.open)
+    last_range = max(1e-9, last.high - last.low)
+    if last_body < 0.45 * last_range or last_body <= 0:
+        return None
+
     is_bull_body = last.close > last.open
     is_bear_body = last.close < last.open
+    swing_bars = bars[-4:-1]
+    recent_swing_high = max(b.high for b in swing_bars)
+    recent_swing_low = min(b.low for b in swing_bars)
+    sl_buf = _structural_sl_buffer(symbol, current_price, bars)
 
     for i in range(len(bars) - 2, 1, -1):
         c1, c2, c3 = bars[i - 2], bars[i - 1], bars[i]
         # Prior Bullish FVG [c1.high, c3.low] inverted by full bearish body close < c1.high
         if c1.high < c3.low and c2.close > c2.open:
             if is_bear_body and last.close < c1.high and last.open >= c1.high:
-                sl_price = round(last.high + (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+                bear_confirmed = (
+                    crt_status == "BEARISH_CRT_SWEEP"
+                    or last.close < recent_swing_low
+                )
+                if not bear_confirmed:
+                    continue
+                cluster_high = max(last.high, max(b.high for b in bars[-4:]))
+                sl_price = round(cluster_high + sl_buf, 2)
                 res = _build_setup_result(
                     symbol,
                     "ICT IFVG (Body Inversion)",
@@ -490,7 +528,7 @@ def detect_ifvg_setup(
                     sl_price,
                     bars,
                     kill_zone,
-                    f"Prior Bullish FVG [{c1.high:.2f}, {c3.low:.2f}] inverted by full bearish body close {last.close:.2f}",
+                    f"Prior Bullish FVG [{c1.high:.2f}, {c3.low:.2f}] inverted by full bearish displacement close {last.close:.2f} (MSS/CRT confirmed)",
                 )
                 if res:
                     res["setup_tag"] = "ICT_IFVG"
@@ -499,7 +537,14 @@ def detect_ifvg_setup(
         # Prior Bearish FVG [c3.high, c1.low] inverted by full bullish body close > c1.low
         if c1.low > c3.high and c2.close < c2.open:
             if is_bull_body and last.close > c1.low and last.open <= c1.low:
-                sl_price = round(last.low - (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+                bull_confirmed = (
+                    crt_status == "BULLISH_CRT_SWEEP"
+                    or last.close > recent_swing_high
+                )
+                if not bull_confirmed:
+                    continue
+                cluster_low = min(last.low, min(b.low for b in bars[-4:]))
+                sl_price = round(cluster_low - sl_buf, 2)
                 res = _build_setup_result(
                     symbol,
                     "ICT IFVG (Body Inversion)",
@@ -508,7 +553,7 @@ def detect_ifvg_setup(
                     sl_price,
                     bars,
                     kill_zone,
-                    f"Prior Bearish FVG [{c3.high:.2f}, {c1.low:.2f}] inverted by full bullish body close {last.close:.2f}",
+                    f"Prior Bearish FVG [{c3.high:.2f}, {c1.low:.2f}] inverted by full bullish displacement close {last.close:.2f} (MSS/CRT confirmed)",
                 )
                 if res:
                     res["setup_tag"] = "ICT_IFVG"
@@ -532,7 +577,7 @@ def detect_crt_setup(
     prev, last = bars[-2], bars[-1]
 
     if max(prev.high, last.high) > crt_high and crt_low <= last.close <= crt_high:
-        sl_price = round(max(prev.high, last.high) + (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+        sl_price = round(max(prev.high, last.high) + _structural_sl_buffer(symbol, current_price, bars), 2)
         res = _build_setup_result(
             symbol,
             "ICT CRT (Range Purge)",
@@ -549,7 +594,7 @@ def detect_crt_setup(
         return "BEARISH_CRT_SWEEP", res
 
     if min(prev.low, last.low) < crt_low and crt_low <= last.close <= crt_high:
-        sl_price = round(min(prev.low, last.low) - (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+        sl_price = round(min(prev.low, last.low) - _structural_sl_buffer(symbol, current_price, bars), 2)
         res = _build_setup_result(
             symbol,
             "ICT CRT (Range Purge)",
@@ -616,7 +661,7 @@ def detect_ict_fvg_setup(
         swept_low = min(c1.low, c2.low) <= prior_low
         bull_fvg = c1.high < c3.low and c2.close > c2.open
         if swept_low and bull_fvg and current_price >= c1.high:
-            sl_price = round(min(c1.low, c2.low) - (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+            sl_price = round(min(c1.low, c2.low) - _structural_sl_buffer(symbol, current_price, bars), 2)
             model_name = "ICT Silver Bullet (Time-Window FVG)" if in_sb else "ICT Model 12 (Sweep + FVG)"
             kz_tag = sb_label if in_sb else kill_zone
             return _build_setup_result(
@@ -634,7 +679,7 @@ def detect_ict_fvg_setup(
         swept_high = max(c1.high, c2.high) >= prior_high
         bear_fvg = c1.low > c3.high and c2.close < c2.open
         if swept_high and bear_fvg and current_price <= c1.low:
-            sl_price = round(max(c1.high, c2.high) + (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+            sl_price = round(max(c1.high, c2.high) + _structural_sl_buffer(symbol, current_price, bars), 2)
             model_name = "ICT Silver Bullet (Time-Window FVG)" if in_sb else "ICT Model 13 (Sweep + FVG)"
             kz_tag = sb_label if in_sb else kill_zone
             return _build_setup_result(
@@ -648,15 +693,14 @@ def detect_ict_fvg_setup(
                 f"Swept high {prior_high:.2f} -> impulsive displacement -> Bearish FVG [{c3.high:.2f}, {c1.low:.2f}]",
             )
 
-    # 4. ICT Model 11 (Sweep + MSS) without requiring FVG
+    # 4. ICT Model 11 (Sweep + MSS) / CRT / confirmed IFVG
     amd_phase, _, _ = classify_amd_phase(bars)
     crt_status, crt_setup = detect_crt_setup(symbol, bars, current_price, kill_zone)
-    ifvg_setup = detect_ifvg_setup(symbol, bars, current_price, kill_zone)
+    ifvg_setup = detect_ifvg_setup(symbol, bars, current_price, kill_zone, crt_status=crt_status)
+    m11_setup = detect_model11_mss_setup(symbol, bars, current_price, kill_zone, prior_high, prior_low)
 
-    chosen = (
-        ifvg_setup
-        or crt_setup
-        or detect_model11_mss_setup(symbol, bars, current_price, kill_zone, prior_high, prior_low)
+    chosen = m11_setup or crt_setup or (
+        ifvg_setup if (amd_phase != "ACCUMULATION" or crt_status != "INSIDE_RANGE" or recent_range >= 1.5 * min_range) else None
     )
     if chosen:
         chosen.setdefault("setup_tag", "ICT_AMD")
@@ -801,6 +845,7 @@ class IctPaperEngine:
         max_hold_minutes: Optional[int] = None,
         notional_fee_bps: Optional[float] = None,
         rollover_bps_8h: Optional[float] = None,
+        reentry_cooldown_minutes: Optional[int] = None,
     ) -> None:
         self.db_path = db_path or os.environ.get("ICT_PAPER_DB_PATH", "data/ict_paper.db")
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -815,6 +860,11 @@ class IctPaperEngine:
         self.max_hold_minutes = max_hold_minutes if max_hold_minutes is not None else _env_int("PAPER_MAX_HOLD_MINUTES", DEFAULT_MAX_HOLD_MINUTES)
         self.notional_fee_bps = notional_fee_bps if notional_fee_bps is not None else _env_float("PAPER_NOTIONAL_FEE_BPS", DEFAULT_NOTIONAL_FEE_BPS)
         self.rollover_bps_8h = rollover_bps_8h if rollover_bps_8h is not None else _env_float("PAPER_HOLDING_ROLLOVER_BPS_8H", DEFAULT_HOLDING_ROLLOVER_BPS_8H)
+        self.reentry_cooldown_minutes = (
+            reentry_cooldown_minutes
+            if reentry_cooldown_minutes is not None
+            else _env_int("PAPER_REENTRY_COOLDOWN_MINUTES", DEFAULT_REENTRY_COOLDOWN_MINUTES)
+        )
 
         self.candles_1m: Dict[str, List[Candle]] = {s: [] for s in ASSETS}
         self.candles_5m: Dict[str, List[Candle]] = {s: [] for s in ASSETS}
@@ -1219,6 +1269,29 @@ class IctPaperEngine:
             except Exception as exc:
                 logger.warning("Max-hold watchdog iteration error: %s", type(exc).__name__)
 
+    def _cooldown_remaining_minutes(
+        self,
+        symbol: str,
+        model: str,
+        direction: str,
+        tick_dt: datetime,
+    ) -> int:
+        if self.reentry_cooldown_minutes <= 0:
+            return 0
+        now_ist_dt = _as_ist(tick_dt)
+        for t in self.trades:
+            if t.strategy != "ICT" or t.symbol != symbol or t.direction != direction or t.model != model:
+                continue
+            ref_iso = t.closed_at or t.opened_at
+            try:
+                ref_dt = _as_ist(datetime.fromisoformat(ref_iso))
+            except Exception:
+                continue
+            elapsed_mins = (now_ist_dt - ref_dt).total_seconds() / 60.0
+            if 0.0 <= elapsed_mins < float(self.reentry_cooldown_minutes):
+                return max(1, math.ceil(float(self.reentry_cooldown_minutes) - elapsed_mins))
+        return 0
+
     async def process_tick(
         self,
         symbol: str,
@@ -1348,6 +1421,16 @@ class IctPaperEngine:
                     kz_label if in_kz else sb_label,
                     now=tick_dt,
                 )
+                if setup:
+                    cooldown_rem = self._cooldown_remaining_minutes(
+                        symbol,
+                        str(setup["model"]),
+                        str(setup["direction"]),
+                        tick_dt,
+                    )
+                    if cooldown_rem > 0:
+                        self.last_gated_reason[symbol] = f"COOLDOWN_{cooldown_rem}M"
+                        setup = None
                 if setup:
                     risk_amt = round(self.realized_balance * (self.current_risk_pct / 100.0), 2)
                     trade: Optional[PaperTrade] = None

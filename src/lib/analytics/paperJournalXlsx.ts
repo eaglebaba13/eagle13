@@ -355,6 +355,7 @@ export function buildPaperJournalSummaryRows(
     ["Strategy Filter", summary.strategyFilter],
     ["Model / Setup Filter", summary.modelFilter],
     ["Asset Filter", summary.assetFilter],
+    ["Charges Basis", "Est. paper assumption for BTCUSDT/GOLD (notional fee + hold rollover); Net P&L = Gross P&L - Est. Charges"],
     ["Exported At IST", exportedAtIst],
   ];
 }

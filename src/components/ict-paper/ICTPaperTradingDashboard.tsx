@@ -67,6 +67,7 @@ export interface IctAssetMetric {
   readonly amdPhase?: "ACCUMULATION" | "MANIPULATION" | "DISTRIBUTION" | string;
   readonly crtStatus?: "BULLISH_CRT_SWEEP" | "BEARISH_CRT_SWEEP" | "INSIDE_RANGE" | string;
   readonly ifvgActive?: boolean;
+  readonly lastGatedReason?: string | null;
   readonly openTrades: number;
   readonly closedTrades: number;
   readonly wins: number;
@@ -354,6 +355,11 @@ export function ICTPaperTradingDashboard({
                 <span className="text-[10px] text-zinc-400">{m?.feedStatus ?? "CONNECTING"}</span>
               </div>
               <div className="text-[10px] text-zinc-500 truncate">{m?.killZoneLabel ?? "—"}</div>
+              {m?.lastGatedReason && (
+                <div className="text-[9px] text-amber-300/90 font-bold truncate" title={m.lastGatedReason}>
+                  Gate: {m.lastGatedReason}
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-1 pt-1">
                 <span
                   className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
@@ -634,9 +640,9 @@ export function ICTPaperTradingDashboard({
                         <div className={`text-[10px] font-bold ${netPnl >= 0 ? "text-emerald-200" : "text-rose-200"}`}>
                           Net: {netPnl >= 0 ? "+" : ""}{fmtNum(netPnl)}
                         </div>
-                        <div className="text-[9px] text-zinc-500" title={t.chargesLabel ?? "0.00 (0 bps cfg)"}>
-                          Est. charges: {fmtNum(estCharges)}
-                          {estCharges === 0 ? " (0 bps)" : ""}
+                        <div className="text-[9px] text-zinc-500" title={t.chargesLabel ?? "Est. paper assumption"}>
+                          Est. charges (paper): {fmtNum(estCharges)}
+                          {estCharges === 0 ? " (0 bps)" : " (est.)"}
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-zinc-300 whitespace-normal min-w-[260px] max-w-md text-[10px] leading-relaxed">
