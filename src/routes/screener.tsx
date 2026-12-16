@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ExternalLink, RefreshCw } from "lucide-react";
+import { ExternalLink, RefreshCw, Search } from "lucide-react";
 import { NavMenuTrigger } from "@/components/navigation/NavMenuTrigger";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import {
@@ -51,7 +51,9 @@ function IntradayReversalScreenerPage() {
   const [error, setError] = useState<string | null>(null);
   const [bucketFilter, setBucketFilter] = useState<"ALL" | ScreenerAssetBucket>("ALL");
   const [directionFilter, setDirectionFilter] = useState<ScreenerDirectionFilter>("ALL");
-  const [autoRefreshSec, setAutoRefreshSec] = useState<0 | 15 | 30>(15);
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [visibleCount, setVisibleCount] = useState<number>(50);
+  const [autoRefreshSec, setAutoRefreshSec] = useState<0 | 15 | 30>(30);
 
   const loadSnapshot = useCallback(async () => {
     setLoading(true);
@@ -79,9 +81,36 @@ function IntradayReversalScreenerPage() {
   }, [autoRefreshSec, loadSnapshot]);
 
   const filtered = useMemo(
-    () => filterScreenerResults(snapshot?.results ?? [], bucketFilter, directionFilter),
-    [snapshot?.results, bucketFilter, directionFilter],
+    () =>
+      filterScreenerResults(
+        snapshot?.results ?? [],
+        bucketFilter,
+        directionFilter,
+        searchQuery,
+      ),
+    [snapshot?.results, bucketFilter, directionFilter, searchQuery],
   );
+
+  useEffect(() => {
+    setVisibleCount(50);
+  }, [bucketFilter, directionFilter, searchQuery]);
+
+  const visibleRows = useMemo(
+    () => filtered.slice(0, visibleCount),
+    [filtered, visibleCount],
+  );
+
+  const bucketCounts = useMemo(() => {
+    const all = snapshot?.results ?? [];
+    return {
+      ALL: all.length,
+      INDEX: all.filter((r) => r.bucket === "INDEX").length,
+      "F&O": all.filter((r) => r.bucket === "F&O").length,
+      GOLD: all.filter((r) => r.bucket === "GOLD").length,
+      SILVER: all.filter((r) => r.bucket === "SILVER").length,
+      BTC: all.filter((r) => r.bucket === "BTC").length,
+    } as Record<"ALL" | ScreenerAssetBucket, number>;
+  }, [snapshot?.results]);
 
   const summary = useMemo(() => {
     const all = snapshot?.results ?? [];
@@ -199,26 +228,39 @@ function IntradayReversalScreenerPage() {
                       : "bg-[#090c10] text-zinc-400 border-white/10 hover:text-zinc-200"
                   }`}
                 >
-                  {b}
+                  {b} ({bucketCounts[b] ?? 0})
                 </button>
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1">
-              {DIRECTION_FILTERS.map((df) => (
-                <button
-                  key={df.id}
-                  type="button"
-                  onClick={() => setDirectionFilter(df.id)}
-                  className={`px-2.5 py-1 rounded text-[10px] font-bold border cursor-pointer ${
-                    directionFilter === df.id
-                      ? "bg-cyan-500/20 text-cyan-300 border-cyan-500/40"
-                      : "bg-[#090c10] text-zinc-400 border-white/10 hover:text-zinc-200"
-                  }`}
-                >
-                  {df.label}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3 h-3 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search symbol..."
+                  className="pl-7 pr-2.5 py-1 rounded bg-[#090c10] border border-white/10 text-[11px] text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500/40 w-40"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                {DIRECTION_FILTERS.map((df) => (
+                  <button
+                    key={df.id}
+                    type="button"
+                    onClick={() => setDirectionFilter(df.id)}
+                    className={`px-2.5 py-1 rounded text-[10px] font-bold border cursor-pointer ${
+                      directionFilter === df.id
+                        ? "bg-cyan-500/20 text-cyan-300 border-cyan-500/40"
+                        : "bg-[#090c10] text-zinc-400 border-white/10 hover:text-zinc-200"
+                    }`}
+                  >
+                    {df.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -239,7 +281,7 @@ function IntradayReversalScreenerPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
-                {filtered.length === 0 ? (
+                {visibleRows.length === 0 ? (
                   <tr>
                     <td colSpan={10} className="px-3 py-8 text-center text-zinc-500">
                       {loading
@@ -248,7 +290,7 @@ function IntradayReversalScreenerPage() {
                     </td>
                   </tr>
                 ) : (
-                  filtered.map((row) => (
+                  visibleRows.map((row) => (
                     <tr key={row.symbol} className="hover:bg-white/5">
                       <td className="px-3 py-2.5">
                         <div className="flex items-center gap-2">
@@ -373,6 +415,30 @@ function IntradayReversalScreenerPage() {
               </tbody>
             </table>
           </div>
+
+          {filtered.length > visibleRows.length && (
+            <div className="p-3 border-t border-white/10 bg-[#141b26] flex items-center justify-between text-[11px]">
+              <span className="text-zinc-400">
+                Showing {visibleRows.length} of {filtered.length} instruments (Signals-First order)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((prev) => prev + 50)}
+                  className="px-3 py-1 rounded bg-[#090c10] border border-white/10 hover:border-amber-500/40 text-zinc-200 font-bold cursor-pointer"
+                >
+                  Load More (+50)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount(filtered.length)}
+                  className="px-3 py-1 rounded bg-[#090c10] border border-white/10 hover:border-cyan-500/40 text-cyan-300 font-bold cursor-pointer"
+                >
+                  Show All ({filtered.length})
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </main>
     </div>

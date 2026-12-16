@@ -9,8 +9,10 @@ import {
   computeWilliamsR,
   evaluateIntradayReversal,
   filterScreenerResults,
+  sortScreenerResultsSignalsFirst,
   type ScreenerCandle,
 } from "./intradayReversalScreener";
+import { NSE_FNO_UNIVERSE } from "./nseFnOUniverse";
 
 function buildDowntrendCandles(
   count: number,
@@ -221,6 +223,87 @@ describe("EagleBABA Multi-Asset Intraday Reversal Screener", () => {
     expect(filterScreenerResults(all, "ALL", "BULLISH_REVERSAL").map((r) => r.symbol)).toEqual(["NIFTY50"]);
     expect(filterScreenerResults(all, "ALL", "BEARISH_REVERSAL").map((r) => r.symbol)).toEqual(["GOLD"]);
     expect(filterScreenerResults(all, "ALL", "CONFIRMED_1M_EMA").map((r) => r.symbol)).toEqual(["NIFTY50"]);
+  });
+
+  it("loads complete NSE F&O universe (>= 150 unique symbols) and supports signals-first sorting & search", () => {
+    const fnoItems = SCREENER_WATCHLIST.filter((s) => s.bucket === "F&O");
+    const uniqueFno = new Set(fnoItems.map((s) => s.symbol));
+    expect(NSE_FNO_UNIVERSE.length).toBeGreaterThanOrEqual(150);
+    expect(uniqueFno.size).toBe(NSE_FNO_UNIVERSE.length);
+    expect(uniqueFno.size).toBeGreaterThanOrEqual(150);
+
+    const niftySpec = SCREENER_WATCHLIST.find((s) => s.symbol === "NIFTY50")!;
+    const relSpec = SCREENER_WATCHLIST.find((s) => s.symbol === "RELIANCE")!;
+    const btcSpec = SCREENER_WATCHLIST.find((s) => s.symbol === "BTCUSDT")!;
+
+    const neutral = evaluateIntradayReversal({
+      spec: btcSpec,
+      candles5m: buildDowntrendCandles(25, 95000, false),
+      candles1m: build1mTrendingCandles(60, "UP"),
+      marketStatus: "LIVE",
+    });
+    const unconfirmedReversal = evaluateIntradayReversal({
+      spec: relSpec,
+      candles5m: buildDowntrendCandles(25, 2500, true),
+      candles1m: build1mTrendingCandles(60, "DOWN"),
+      marketStatus: "LIVE",
+    });
+    const confirmedReversal = evaluateIntradayReversal({
+      spec: niftySpec,
+      candles5m: buildDowntrendCandles(25, 24500, true),
+      candles1m: build1mTrendingCandles(60, "UP"),
+      marketStatus: "LIVE",
+    });
+
+    const sorted = sortScreenerResultsSignalsFirst([neutral, unconfirmedReversal, confirmedReversal]);
+    expect(sorted.map((r) => r.symbol)).toEqual(["NIFTY50", "RELIANCE", "BTCUSDT"]);
+
+    const searchHits = filterScreenerResults(sorted, "ALL", "ALL", "rel");
+    expect(searchHits.map((r) => r.symbol)).toEqual(["RELIANCE"]);
+  });
+
+  it("ignores trailing flat LTP-only tick so 5m GREEN/RED/DOJI classifies accurately", () => {
+    const relSpec = SCREENER_WATCHLIST.find((s) => s.symbol === "RELIANCE")!;
+    const base5m = buildDowntrendCandles(25, 2500, true);
+    const liveTickPrice = base5m[base5m.length - 1].close + 0.5;
+    const withFlatTrailingTick: ScreenerCandle[] = [
+      ...base5m,
+      {
+        timeMs: base5m[base5m.length - 1].timeMs + 120_000,
+        open: liveTickPrice,
+        high: liveTickPrice,
+        low: liveTickPrice,
+        close: liveTickPrice,
+      },
+    ];
+
+    const res = evaluateIntradayReversal({
+      spec: relSpec,
+      candles5m: withFlatTrailingTick,
+      candles1m: build1mTrendingCandles(60, "UP"),
+      marketStatus: "LIVE",
+    });
+    expect(res.candle5mColor).toBe("GREEN");
+    expect(res.reversalDirection).toBe("BULLISH_REVERSAL");
+    expect(res.ltp).toBe(Math.round(liveTickPrice * 100) / 100);
+
+    // True DOJI (open === close on a real completed 5m candle with high > low) stays DOJI
+    const trueDoji5m = buildDowntrendCandles(25, 2500, true);
+    const last = trueDoji5m[trueDoji5m.length - 1];
+    trueDoji5m[trueDoji5m.length - 1] = {
+      ...last,
+      close: last.open,
+      high: last.open + 3,
+      low: last.open - 3,
+    };
+    const dojiRes = evaluateIntradayReversal({
+      spec: relSpec,
+      candles5m: trueDoji5m,
+      candles1m: build1mTrendingCandles(60, "UP"),
+      marketStatus: "LIVE",
+    });
+    expect(dojiRes.candle5mColor).toBe("DOJI");
+    expect(dojiRes.reversalDirection).toBe("NEUTRAL");
   });
 
   it("contains zero external creator or third-party scanner branding", () => {

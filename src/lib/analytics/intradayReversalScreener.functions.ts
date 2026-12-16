@@ -3,6 +3,7 @@ import { cached } from "@/lib/server-cache";
 import {
   SCREENER_WATCHLIST,
   evaluateIntradayReversal,
+  sortScreenerResultsSignalsFirst,
   type ScreenerCandle,
   type ScreenerInstrumentSpec,
   type ScreenerScanResult,
@@ -15,7 +16,9 @@ const BINANCE_ENDPOINTS = [
   "https://data-api.binance.vision/api/v3/klines",
 ] as const;
 
-async function fetchWithTimeout(url: string, timeoutMs = 6500): Promise<Response> {
+const FETCH_CONCURRENCY = 16;
+
+async function fetchWithTimeout(url: string, timeoutMs = 4500): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -151,13 +154,40 @@ async function scanInstrument(spec: ScreenerInstrumentSpec): Promise<ScreenerSca
   });
 }
 
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<PromiseSettledResult<R>[]> {
+  const results: PromiseSettledResult<R>[] = new Array(items.length);
+  let nextIdx = 0;
+
+  async function worker() {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++;
+      try {
+        const value = await fn(items[idx], idx);
+        results[idx] = { status: "fulfilled", value };
+      } catch (reason) {
+        results[idx] = { status: "rejected", reason };
+      }
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => worker());
+  await Promise.all(workers);
+  return results;
+}
+
 export const fetchIntradayReversalScreener = createServerFn({ method: "GET" }).handler(
   async (): Promise<ScreenerSnapshot> => {
     return cached(
-      "eaglebaba:intraday-reversal-screener:v1",
+      "eaglebaba:intraday-reversal-screener:v2",
       async () => {
-        const settled = await Promise.allSettled(
-          SCREENER_WATCHLIST.map((spec) => scanInstrument(spec)),
+        const settled = await mapWithConcurrency(
+          SCREENER_WATCHLIST,
+          FETCH_CONCURRENCY,
+          (spec) => scanInstrument(spec),
         );
         const results: ScreenerScanResult[] = settled.map((item, idx) => {
           if (item.status === "fulfilled") return item.value;
@@ -175,10 +205,10 @@ export const fetchIntradayReversalScreener = createServerFn({ method: "GET" }).h
         return {
           title: "EagleBABA Multi-Asset Intraday Reversal Screener",
           generatedAtIst: istIso,
-          results,
+          results: sortScreenerResultsSignalsFirst(results),
         };
       },
-      { ttlMs: 12_000, swrMs: 30_000 },
+      { ttlMs: 25_000, swrMs: 60_000 },
     );
   },
 );

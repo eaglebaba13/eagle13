@@ -8,6 +8,8 @@
  * Research & scanning only — no broker order execution.
  */
 
+import { NSE_FNO_UNIVERSE } from "./nseFnOUniverse";
+
 export type ScreenerAssetBucket = "INDEX" | "F&O" | "GOLD" | "SILVER" | "BTC";
 
 export type ScreenerDirectionFilter =
@@ -51,15 +53,17 @@ export const SCREENER_WATCHLIST: readonly ScreenerInstrumentSpec[] = [
   { symbol: "BANKNIFTY", displayName: "BANK NIFTY", bucket: "INDEX", liveChartSymbol: "BANKNIFTY", yahooSymbol: "^NSEBANK", maxSlPct: 0.35 },
   { symbol: "FINNIFTY", displayName: "FIN NIFTY", bucket: "INDEX", liveChartSymbol: "FINNIFTY", yahooSymbol: "NIFTY_FIN_SERVICE.NS", maxSlPct: 0.35 },
   { symbol: "SENSEX", displayName: "SENSEX", bucket: "INDEX", liveChartSymbol: "SENSEX", yahooSymbol: "^BSESN", maxSlPct: 0.35 },
-  // F&O
-  { symbol: "RELIANCE", displayName: "RELIANCE", bucket: "F&O", liveChartSymbol: "RELIANCE", yahooSymbol: "RELIANCE.NS", maxSlPct: 1.2 },
-  { symbol: "HDFCBANK", displayName: "HDFC BANK", bucket: "F&O", liveChartSymbol: "HDFCBANK", yahooSymbol: "HDFCBANK.NS", maxSlPct: 1.2 },
-  { symbol: "ICICIBANK", displayName: "ICICI BANK", bucket: "F&O", liveChartSymbol: "ICICIBANK", yahooSymbol: "ICICIBANK.NS", maxSlPct: 1.2 },
-  { symbol: "INFY", displayName: "INFOSYS", bucket: "F&O", liveChartSymbol: "INFY", yahooSymbol: "INFY.NS", maxSlPct: 1.2 },
-  { symbol: "TCS", displayName: "TCS", bucket: "F&O", liveChartSymbol: "TCS", yahooSymbol: "TCS.NS", maxSlPct: 1.2 },
-  { symbol: "SBIN", displayName: "SBI", bucket: "F&O", liveChartSymbol: "SBIN", yahooSymbol: "SBIN.NS", maxSlPct: 1.5 },
-  { symbol: "AXISBANK", displayName: "AXIS BANK", bucket: "F&O", liveChartSymbol: "AXISBANK", yahooSymbol: "AXISBANK.NS", maxSlPct: 1.5 },
-  { symbol: "LT", displayName: "L&T", bucket: "F&O", liveChartSymbol: "LT", yahooSymbol: "LT.NS", maxSlPct: 1.5 },
+  // F&O (Full Active NSE F&O Universe)
+  ...NSE_FNO_UNIVERSE.map(
+    (eq): ScreenerInstrumentSpec => ({
+      symbol: eq.symbol,
+      displayName: eq.displayName,
+      bucket: "F&O",
+      liveChartSymbol: eq.symbol,
+      yahooSymbol: eq.yahooSymbol,
+      maxSlPct: 1.5,
+    }),
+  ),
   // GOLD
   { symbol: "GOLD", displayName: "GOLD (XAU)", bucket: "GOLD", liveChartSymbol: "GOLD", yahooSymbol: "GC=F", binanceSymbol: "PAXGUSDT", maxSlPct: 0.8 },
   // SILVER
@@ -236,11 +240,20 @@ export function evaluateIntradayReversal(args: {
     };
   }
 
-  const last5m = candles5m[candles5m.length - 1];
-  const closes5m = candles5m.map((c) => c.close);
+  const rawLast = candles5m[candles5m.length - 1];
+  const isTrailingFlatTick =
+    candles5m.length >= 17 &&
+    rawLast.open === rawLast.close &&
+    rawLast.high === rawLast.low &&
+    rawLast.open === rawLast.high &&
+    candles5m[candles5m.length - 2].high > candles5m[candles5m.length - 2].low;
+
+  const evalCandles5m = isTrailingFlatTick ? candles5m.slice(0, -1) : candles5m;
+  const last5m = evalCandles5m[evalCandles5m.length - 1];
+  const closes5m = evalCandles5m.map((c) => c.close);
   const rsi14 = computeRsi(closes5m, 14);
-  const stochK = computeStochasticK(candles5m, 14, 3);
-  const williamsR14 = computeWilliamsR(candles5m, 14);
+  const stochK = computeStochasticK(evalCandles5m, 14, 3);
+  const williamsR14 = computeWilliamsR(evalCandles5m, 14);
 
   const candle5mColor: "GREEN" | "RED" | "DOJI" =
     last5m.close > last5m.open ? "GREEN" : last5m.close < last5m.open ? "RED" : "DOJI";
@@ -287,14 +300,14 @@ export function evaluateIntradayReversal(args: {
   }
 
   // Structural invalidation SL from recent swing low/high on 5m (last 5 bars)
-  const ltp = round2(last5m.close);
+  const ltp = round2(rawLast.close);
   let suggestedSl: number | null = null;
   let slDistance: number | null = null;
   let slPct: number | null = null;
   let slGuardrailFlag: ScreenerScanResult["slGuardrailFlag"] = null;
 
   if (reversalDirection !== "NEUTRAL") {
-    const swingWindow = candles5m.slice(-5);
+    const swingWindow = evalCandles5m.slice(-5);
     suggestedSl =
       reversalDirection === "BULLISH_REVERSAL"
         ? round2(Math.min(...swingWindow.map((b) => b.low)))
@@ -337,13 +350,45 @@ export function evaluateIntradayReversal(args: {
   };
 }
 
+export function isNearTripleOscillatorTrigger(item: ScreenerScanResult): boolean {
+  if (item.rsi14 === null || item.stochK === null || item.williamsR14 === null) return false;
+  const nearOversold = item.rsi14 < 36 && item.stochK < 26 && item.williamsR14 < -74;
+  const nearOverbought = item.rsi14 > 64 && item.stochK > 74 && item.williamsR14 > -26;
+  return nearOversold || nearOverbought;
+}
+
+export function getScreenerSignalRank(item: ScreenerScanResult): number {
+  if (item.emaStatus === "CONFIRMED_BUY" || item.emaStatus === "CONFIRMED_SELL") return 0;
+  if (item.reversalDirection === "BULLISH_REVERSAL" || item.reversalDirection === "BEARISH_REVERSAL") {
+    return 1;
+  }
+  if (isNearTripleOscillatorTrigger(item)) return 2;
+  if (item.ltp !== null && item.rsi14 !== null) return 3;
+  return 4;
+}
+
+export function sortScreenerResultsSignalsFirst(
+  results: readonly ScreenerScanResult[],
+): ScreenerScanResult[] {
+  return [...results].sort((a, b) => {
+    const rankDiff = getScreenerSignalRank(a) - getScreenerSignalRank(b);
+    if (rankDiff !== 0) return rankDiff;
+    return a.symbol.localeCompare(b.symbol);
+  });
+}
+
 export function filterScreenerResults(
   results: readonly ScreenerScanResult[],
   bucketFilter: "ALL" | ScreenerAssetBucket,
   directionFilter: ScreenerDirectionFilter,
+  searchQuery = "",
 ): ScreenerScanResult[] {
-  return results.filter((item) => {
+  const q = searchQuery.trim().toUpperCase();
+  const filtered = results.filter((item) => {
     if (bucketFilter !== "ALL" && item.bucket !== bucketFilter) return false;
+    if (q && !item.symbol.toUpperCase().includes(q) && !item.displayName.toUpperCase().includes(q)) {
+      return false;
+    }
     if (directionFilter === "BULLISH_REVERSAL" && item.reversalDirection !== "BULLISH_REVERSAL") {
       return false;
     }
@@ -359,4 +404,5 @@ export function filterScreenerResults(
     }
     return true;
   });
+  return sortScreenerResultsSignalsFirst(filtered);
 }
