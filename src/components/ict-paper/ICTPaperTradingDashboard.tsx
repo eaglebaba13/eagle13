@@ -1,10 +1,15 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Activity, ShieldCheck, TrendingUp } from "lucide-react";
+import { Activity, Download, ShieldCheck, TrendingUp } from "lucide-react";
 import {
   buildTradeLogicSummary,
   formatHoldDuration,
   formatIstTimestamp,
 } from "@/lib/analytics/paperJournalFormatters";
+import {
+  JOURNAL_XLSX_MIME,
+  buildPaperJournalFilename,
+  buildPaperJournalXlsx,
+} from "@/lib/analytics/paperJournalXlsx";
 
 export interface IctPaperTrade {
   readonly id: string;
@@ -219,6 +224,39 @@ export function ICTPaperTradingDashboard({
     });
   }, [state?.trades]);
 
+  const handleExportExcel = () => {
+    if (visibleTrades.length === 0) return;
+    const nowMs = Date.now();
+    const bytes = buildPaperJournalXlsx(visibleTrades, {
+      equity: state?.equity ?? 0,
+      realizedBalance: state?.realizedBalance ?? 0,
+      floatingPnl: state?.floatingPnl ?? 0,
+      winRatePct: state?.winRatePct ?? 0,
+      currentRiskPct: state?.currentRiskPct ?? 1,
+      maxHoldMinutes: state?.maxHoldMinutes ?? 240,
+      strategyFilter,
+      modelFilter,
+      assetFilter,
+      exportedAtMs: nowMs,
+    });
+    const copy = new Uint8Array(bytes.length);
+    copy.set(bytes);
+    const blob = new Blob([copy.buffer], { type: JOURNAL_XLSX_MIME });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = buildPaperJournalFilename({
+      strategyFilter,
+      modelFilter,
+      assetFilter,
+      nowMs,
+    });
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   return (
     <div className="space-y-4 font-mono text-xs text-zinc-200 tabular-nums">
       {/* Header Bar */}
@@ -425,6 +463,16 @@ export function ICTPaperTradingDashboard({
             ACTIVE &amp; CLOSED PAPER TRADES ({visibleTrades.length})
           </span>
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              disabled={visibleTrades.length === 0}
+              className="px-2.5 py-1 rounded text-[10px] font-bold border bg-[#141b26] text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/15 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1.5"
+              title="Download filtered journal & desk summary as .xlsx"
+            >
+              <Download className="w-3 h-3" />
+              <span>Export Excel (.xlsx)</span>
+            </button>
             <div className="flex items-center gap-1" role="group" aria-label="Strategy filter">
               {(
                 [
