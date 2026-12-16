@@ -124,6 +124,18 @@ export const NAV_REGISTRY: NavItem[] = [
     badge: "PAPER",
   },
   {
+    id: "screener",
+    label: "Intraday Screener",
+    icon: Radar,
+    to: "/screener",
+    section: "CORE",
+    order: 42.7,
+    status: "RESEARCH",
+    desktopVisible: true,
+    mobileVisible: true,
+    badge: "SCAN",
+  },
+  {
     id: "chronowheel",
     label: "ChronoWheel (GCD)",
     icon: Orbit,

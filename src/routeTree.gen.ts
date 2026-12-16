@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as StatusRouteImport } from './routes/status'
 import { Route as SignalAccuracyRouteImport } from './routes/signal-accuracy'
+import { Route as ScreenerRouteImport } from './routes/screener'
 import { Route as RiskRouteImport } from './routes/risk'
 import { Route as ReleaseNotesRouteImport } from './routes/release-notes'
 import { Route as PrivacyRouteImport } from './routes/privacy'
@@ -114,6 +115,11 @@ const StatusRoute = StatusRouteImport.update({
 const SignalAccuracyRoute = SignalAccuracyRouteImport.update({
   id: '/signal-accuracy',
   path: '/signal-accuracy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ScreenerRoute = ScreenerRouteImport.update({
+  id: '/screener',
+  path: '/screener',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RiskRoute = RiskRouteImport.update({
@@ -625,6 +631,7 @@ export interface FileRoutesByFullPath {
   '/privacy': typeof PrivacyRoute
   '/release-notes': typeof ReleaseNotesRoute
   '/risk': typeof RiskRoute
+  '/screener': typeof ScreenerRoute
   '/signal-accuracy': typeof SignalAccuracyRoute
   '/status': typeof StatusRoute
   '/terms': typeof TermsRoute
@@ -717,6 +724,7 @@ export interface FileRoutesByTo {
   '/privacy': typeof PrivacyRoute
   '/release-notes': typeof ReleaseNotesRoute
   '/risk': typeof RiskRoute
+  '/screener': typeof ScreenerRoute
   '/signal-accuracy': typeof SignalAccuracyRoute
   '/status': typeof StatusRoute
   '/terms': typeof TermsRoute
@@ -811,6 +819,7 @@ export interface FileRoutesById {
   '/privacy': typeof PrivacyRoute
   '/release-notes': typeof ReleaseNotesRoute
   '/risk': typeof RiskRoute
+  '/screener': typeof ScreenerRoute
   '/signal-accuracy': typeof SignalAccuracyRoute
   '/status': typeof StatusRoute
   '/terms': typeof TermsRoute
@@ -905,6 +914,7 @@ export interface FileRouteTypes {
     | '/privacy'
     | '/release-notes'
     | '/risk'
+    | '/screener'
     | '/signal-accuracy'
     | '/status'
     | '/terms'
@@ -997,6 +1007,7 @@ export interface FileRouteTypes {
     | '/privacy'
     | '/release-notes'
     | '/risk'
+    | '/screener'
     | '/signal-accuracy'
     | '/status'
     | '/terms'
@@ -1090,6 +1101,7 @@ export interface FileRouteTypes {
     | '/privacy'
     | '/release-notes'
     | '/risk'
+    | '/screener'
     | '/signal-accuracy'
     | '/status'
     | '/terms'
@@ -1184,6 +1196,7 @@ export interface RootRouteChildren {
   PrivacyRoute: typeof PrivacyRoute
   ReleaseNotesRoute: typeof ReleaseNotesRoute
   RiskRoute: typeof RiskRoute
+  ScreenerRoute: typeof ScreenerRoute
   SignalAccuracyRoute: typeof SignalAccuracyRoute
   StatusRoute: typeof StatusRoute
   TermsRoute: typeof TermsRoute
@@ -1219,6 +1232,13 @@ declare module '@tanstack/react-router' {
       path: '/signal-accuracy'
       fullPath: '/signal-accuracy'
       preLoaderRoute: typeof SignalAccuracyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/screener': {
+      id: '/screener'
+      path: '/screener'
+      fullPath: '/screener'
+      preLoaderRoute: typeof ScreenerRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/risk': {
@@ -2032,6 +2052,7 @@ const rootRouteChildren: RootRouteChildren = {
   PrivacyRoute: PrivacyRoute,
   ReleaseNotesRoute: ReleaseNotesRoute,
   RiskRoute: RiskRoute,
+  ScreenerRoute: ScreenerRoute,
   SignalAccuracyRoute: SignalAccuracyRoute,
   StatusRoute: StatusRoute,
   TermsRoute: TermsRoute,
