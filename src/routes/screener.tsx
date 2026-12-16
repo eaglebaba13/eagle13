@@ -116,6 +116,7 @@ function IntradayReversalScreenerPage() {
     const all = snapshot?.results ?? [];
     return {
       total: all.length,
+      live: all.filter((r) => r.marketStatus !== "UNAVAILABLE" && r.ltp !== null).length,
       bullish: all.filter((r) => r.reversalDirection === "BULLISH_REVERSAL").length,
       bearish: all.filter((r) => r.reversalDirection === "BEARISH_REVERSAL").length,
       confirmed: all.filter(
@@ -154,6 +155,15 @@ function IntradayReversalScreenerPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <span
+              className={`px-2.5 py-1 rounded border font-bold ${
+                summary.total > 0 && summary.live === summary.total
+                  ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                  : "bg-[#141b26] border-white/10 text-zinc-200"
+              }`}
+            >
+              Live: {summary.live} / {summary.total}
+            </span>
             <span className="px-2.5 py-1 rounded bg-[#141b26] border border-white/10 text-zinc-300">
               Updated: {fmtIstTime(snapshot?.generatedAtIst)}
             </span>

@@ -350,6 +350,29 @@ export function evaluateIntradayReversal(args: {
   };
 }
 
+/**
+ * Two-stage fetch gate: only fetch 1m candles for EMA(5/15/50) confirmation
+ * when 5m RSI(14) is in the extreme reversal zone (< 32 or > 68).
+ */
+export function shouldFetch1mForScreenerCandidate(
+  candles5m: readonly ScreenerCandle[],
+): boolean {
+  if (candles5m.length < 16) return false;
+  const rawLast = candles5m[candles5m.length - 1];
+  const isTrailingFlatTick =
+    candles5m.length >= 17 &&
+    rawLast.open === rawLast.close &&
+    rawLast.high === rawLast.low &&
+    rawLast.open === rawLast.high &&
+    candles5m[candles5m.length - 2].high > candles5m[candles5m.length - 2].low;
+  const evalCandles = isTrailingFlatTick ? candles5m.slice(0, -1) : candles5m;
+  const rsi14 = computeRsi(
+    evalCandles.map((c) => c.close),
+    14,
+  );
+  return rsi14 !== null && (rsi14 < 32 || rsi14 > 68);
+}
+
 export function isNearTripleOscillatorTrigger(item: ScreenerScanResult): boolean {
   if (item.rsi14 === null || item.stochK === null || item.williamsR14 === null) return false;
   const nearOversold = item.rsi14 < 36 && item.stochK < 26 && item.williamsR14 < -74;
@@ -363,8 +386,9 @@ export function getScreenerSignalRank(item: ScreenerScanResult): number {
     return 1;
   }
   if (isNearTripleOscillatorTrigger(item)) return 2;
-  if (item.ltp !== null && item.rsi14 !== null) return 3;
-  return 4;
+  if (item.marketStatus === "LIVE" && item.ltp !== null && item.rsi14 !== null) return 3;
+  if (item.marketStatus !== "UNAVAILABLE" && item.ltp !== null && item.rsi14 !== null) return 4;
+  return 5;
 }
 
 export function sortScreenerResultsSignalsFirst(

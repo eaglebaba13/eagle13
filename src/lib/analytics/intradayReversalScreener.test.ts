@@ -9,6 +9,7 @@ import {
   computeWilliamsR,
   evaluateIntradayReversal,
   filterScreenerResults,
+  shouldFetch1mForScreenerCandidate,
   sortScreenerResultsSignalsFirst,
   type ScreenerCandle,
 } from "./intradayReversalScreener";
@@ -304,6 +305,41 @@ describe("EagleBABA Multi-Asset Intraday Reversal Screener", () => {
     });
     expect(dojiRes.candle5mColor).toBe("DOJI");
     expect(dojiRes.reversalDirection).toBe("NEUTRAL");
+  });
+
+  it("gates 1m fetching to extreme RSI candidates and sorts LIVE rows above UNAVAILABLE", () => {
+    const oversold5m = buildDowntrendCandles(25, 24500, true);
+    const overbought5m = buildUptrendCandles(25, 23800, true);
+    const baseTime = 1_765_000_000_000;
+    const flatMid5m: ScreenerCandle[] = Array.from({ length: 25 }, (_, i) => ({
+      timeMs: baseTime + i * 300_000,
+      open: 100 + (i % 2 === 0 ? 1 : -1),
+      high: 102,
+      low: 98,
+      close: 100 + (i % 2 === 0 ? -1 : 1),
+    }));
+
+    expect(shouldFetch1mForScreenerCandidate(oversold5m)).toBe(true);
+    expect(shouldFetch1mForScreenerCandidate(overbought5m)).toBe(true);
+    expect(shouldFetch1mForScreenerCandidate(flatMid5m)).toBe(false);
+
+    const niftySpec = SCREENER_WATCHLIST.find((s) => s.symbol === "NIFTY50")!;
+    const relSpec = SCREENER_WATCHLIST.find((s) => s.symbol === "RELIANCE")!;
+    const liveRow = evaluateIntradayReversal({
+      spec: relSpec,
+      candles5m: flatMid5m,
+      candles1m: [],
+      marketStatus: "LIVE",
+    });
+    const unavailableRow = evaluateIntradayReversal({
+      spec: niftySpec,
+      candles5m: [],
+      candles1m: [],
+      marketStatus: "UNAVAILABLE",
+    });
+
+    const sorted = sortScreenerResultsSignalsFirst([unavailableRow, liveRow]);
+    expect(sorted.map((r) => r.symbol)).toEqual(["RELIANCE", "NIFTY50"]);
   });
 
   it("contains zero external creator or third-party scanner branding", () => {
