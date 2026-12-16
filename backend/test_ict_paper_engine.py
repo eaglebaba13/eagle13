@@ -495,6 +495,61 @@ class IctPaperEngineTests(unittest.TestCase):
             eng._enqueue_alert(alerts_buf, "NEW_OPTION", t, spot_price=25748.0)
             self.assertEqual(len(alerts_buf), 1)
 
+    def test_real_option_ltp_fetch_and_unavailable_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "ict_oc.db")
+            eng = IctPaperEngine(db_path=db, initial_balance=100_000.0)
+            base = 1_700_000_000_000
+            kz_dt = datetime(2026, 12, 4, 10, 0, tzinfo=IST)
+
+            async def scenario():
+                for i in range(9):
+                    c = Candle(base + i * 300_000, 25750, 25765, 25745, 25758)
+                    eng.candles_5m["NIFTY50"].append(c)
+                    eng.candles_1m["NIFTY50"].append(c)
+                c1 = Candle(base + 9 * 300_000, 25748, 25752, 25740, 25750)
+                c2 = Candle(base + 10 * 300_000, 25750, 25768, 25748, 25766)
+                c3 = Candle(base + 11 * 300_000, 25764, 25770, 25756, 25762)
+                for c in (c1, c2):
+                    eng.candles_5m["NIFTY50"].append(c)
+                    eng.candles_1m["NIFTY50"].append(c)
+
+                # 1. Unavailable option LTP -> gated with OPTION_LTP_UNAVAILABLE (no synthetic 120.0 trade!)
+                async def fake_none(_strike, _opt_type):
+                    return None
+
+                with patch.object(eng, "fetch_live_nifty_option_quote", side_effect=fake_none):
+                    await eng.process_tick("NIFTY50", 25758.0, c3, now=kz_dt)
+                self.assertEqual(len(eng.get_state()["trades"]), 0)
+                self.assertEqual(eng.get_state()["perAsset"]["NIFTY50"]["lastGatedReason"], "OPTION_LTP_UNAVAILABLE")
+
+                # 2. Live option quote -> uses actual LTP, expiry tag, real Delta, and lot_size=65
+                async def fake_live(strike, opt_type):
+                    return {
+                        "ltp": 176.15,
+                        "delta": 0.503,
+                        "expiry": "2026-12-22",
+                        "expiry_tag": "22DEC",
+                        "spot": 25758.0,
+                        "option_symbol": f"NIFTY 22DEC {strike} {opt_type}",
+                    }
+
+                with patch.object(eng, "fetch_live_nifty_option_quote", side_effect=fake_live):
+                    await eng.process_tick("NIFTY50", 25758.0, c3, now=kz_dt)
+
+                trades = eng.get_state()["trades"]
+                self.assertEqual(len(trades), 1)
+                t = trades[0]
+                self.assertEqual(t["optionSymbol"], "NIFTY 22DEC 25750 CE")
+                self.assertEqual(t["optionEntry"], 176.15)
+                self.assertAlmostEqual(t["delta"], 0.503, places=3)
+                self.assertEqual(t["lotSize"], 65)
+                expected_sl_pts = round(t["indexSlPoints"] * 0.503, 2)
+                self.assertEqual(t["optionSl"], round(max(0.5, 176.15 - expected_sl_pts), 2))
+                self.assertEqual(t["optionTp"], round(176.15 + expected_sl_pts * 2.0, 2))
+
+            asyncio.run(scenario())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -710,6 +710,9 @@ class IctPaperEngine:
         self.prices: Dict[str, float] = {s: 0.0 for s in ASSETS}
         self.last_price_at: Dict[str, float] = {}
         self.feed_status: Dict[str, str] = {s: "INITIALIZING" for s in ASSETS}
+        self.last_gated_reason: Dict[str, Optional[str]] = {s: None for s in ASSETS}
+        self._nearest_expiry_cache: tuple[float, Optional[str]] = (0.0, None)
+        self._option_chain_cache: tuple[float, str, List[Dict[str, Any]]] = (0.0, "", [])
         self.trades: List[PaperTrade] = []
         self.equity_history: List[Dict[str, Any]] = []
         self.listeners: List[asyncio.Queue[str]] = []
@@ -1123,57 +1126,68 @@ class IctPaperEngine:
                     trade: Optional[PaperTrade] = None
 
                     if symbol == "NIFTY50":
-                        delta = abs(float(option_delta)) if option_delta is not None else 0.50
-                        opt_entry = (
-                            round(float(option_ltp), 2)
-                            if option_ltp is not None and option_ltp > 0
-                            else max(50.0, round(setup["index_atr"] * 4.5, 2))
-                        )
-                        opt_sl_pts = round(setup["index_sl_points"] * delta, 2)
-                        opt_sl = round(max(1.0, opt_entry - opt_sl_pts), 2)
-                        opt_tp = round(opt_entry + (opt_sl_pts * 2.0), 2)
-                        lot_size = NIFTY_LOT_SIZE
-                        lots = math.floor((self.realized_balance * (self.current_risk_pct / 100.0)) / (max(0.01, opt_sl_pts) * lot_size))
-                        if lots >= 1:
-                            trade = PaperTrade(
-                                id=f"ict-{symbol}-{uuid.uuid4().hex[:8]}",
-                                symbol=symbol,
-                                model=setup["model"],
-                                direction="LONG",
-                                entry_price=opt_entry,
-                                sl_price=opt_sl,
-                                initial_sl_price=opt_sl,
-                                tp_price=opt_tp,
-                                risk_pct=self.current_risk_pct,
-                                risk_amount=round(lots * lot_size * opt_sl_pts, 2),
-                                quantity=float(lots * lot_size),
-                                status="OPEN",
-                                be_moved=False,
-                                exit_price=None,
-                                exit_reason=None,
-                                pnl=0.0,
-                                kill_zone=kz_label,
-                                rationale=setup["rationale"],
-                                opened_at=(now or now_ist()).isoformat(),
-                                closed_at=None,
-                                option_symbol=setup["option_symbol"],
-                                option_type=setup["option_type"],
-                                strike=setup["strike"],
-                                delta=round(delta, 2),
-                                index_atr=setup["index_atr"],
-                                index_sl_points=setup["index_sl_points"],
-                                option_entry=opt_entry,
-                                option_sl=opt_sl,
-                                option_tp=opt_tp,
-                                lots=lots,
-                                lot_size=lot_size,
-                                index_entry_price=setup["entry_price"],
-                                setup_tag=setup.get("setup_tag"),
-                                amd_phase=setup.get("amd_phase"),
-                                crt_status=setup.get("crt_status"),
-                                ifvg_active=bool(setup.get("ifvg_active", False)),
-                            )
-                            self._enqueue_alert(alerts, "NEW_OPTION", trade, spot_price=price)
+                        live_quote: Optional[Dict[str, Any]] = None
+                        if option_ltp is not None and option_ltp > 0:
+                            opt_entry = round(float(option_ltp), 2)
+                            delta = abs(float(option_delta)) if option_delta is not None else 0.50
+                            opt_symbol = setup["option_symbol"]
+                        else:
+                            live_quote = await self.fetch_live_nifty_option_quote(setup["strike"], setup["option_type"])
+                            if not live_quote or float(live_quote.get("ltp") or 0) <= 0:
+                                self.last_gated_reason["NIFTY50"] = "OPTION_LTP_UNAVAILABLE"
+                                opt_entry = 0.0
+                            else:
+                                self.last_gated_reason["NIFTY50"] = None
+                                opt_entry = round(float(live_quote["ltp"]), 2)
+                                delta = abs(float(live_quote.get("delta") or (option_delta if option_delta is not None else 0.50)))
+                                opt_symbol = str(live_quote.get("option_symbol") or setup["option_symbol"])
+
+                        if opt_entry > 0:
+                            opt_sl_pts = round(setup["index_sl_points"] * delta, 2)
+                            opt_sl = round(max(0.5, opt_entry - opt_sl_pts), 2)
+                            opt_tp = round(opt_entry + (opt_sl_pts * 2.0), 2)
+                            lot_size = NIFTY_LOT_SIZE
+                            lots = math.floor((self.realized_balance * (self.current_risk_pct / 100.0)) / (max(0.01, opt_sl_pts) * lot_size))
+                            if lots >= 1:
+                                trade = PaperTrade(
+                                    id=f"ict-{symbol}-{uuid.uuid4().hex[:8]}",
+                                    symbol=symbol,
+                                    model=setup["model"],
+                                    direction="LONG",
+                                    entry_price=opt_entry,
+                                    sl_price=opt_sl,
+                                    initial_sl_price=opt_sl,
+                                    tp_price=opt_tp,
+                                    risk_pct=self.current_risk_pct,
+                                    risk_amount=round(lots * lot_size * opt_sl_pts, 2),
+                                    quantity=float(lots * lot_size),
+                                    status="OPEN",
+                                    be_moved=False,
+                                    exit_price=None,
+                                    exit_reason=None,
+                                    pnl=0.0,
+                                    kill_zone=kz_label,
+                                    rationale=setup["rationale"],
+                                    opened_at=(now or now_ist()).isoformat(),
+                                    closed_at=None,
+                                    option_symbol=opt_symbol,
+                                    option_type=setup["option_type"],
+                                    strike=setup["strike"],
+                                    delta=round(delta, 3),
+                                    index_atr=setup["index_atr"],
+                                    index_sl_points=setup["index_sl_points"],
+                                    option_entry=opt_entry,
+                                    option_sl=opt_sl,
+                                    option_tp=opt_tp,
+                                    lots=lots,
+                                    lot_size=lot_size,
+                                    index_entry_price=setup["entry_price"],
+                                    setup_tag=setup.get("setup_tag"),
+                                    amd_phase=setup.get("amd_phase"),
+                                    crt_status=setup.get("crt_status"),
+                                    ifvg_active=bool(setup.get("ifvg_active", False)),
+                                )
+                                self._enqueue_alert(alerts, "NEW_OPTION", trade, spot_price=price)
                     else:
                         sl_dist = max(0.01, abs(setup["entry_price"] - setup["sl_price"]))
                         qty = round(risk_amt / sl_dist, 4)
@@ -1239,6 +1253,7 @@ class IctPaperEngine:
                 "amdPhase": amd_phase,
                 "crtStatus": crt_status,
                 "ifvgActive": ifvg_active,
+                "lastGatedReason": self.last_gated_reason.get(sym),
                 "openTrades": sum(1 for t in sym_trades if t.status == "OPEN"),
                 "closedTrades": len(closed),
                 "wins": wins,
@@ -1316,18 +1331,131 @@ class IctPaperEngine:
                 await asyncio.sleep(backoff)
                 backoff = min(30.0, backoff * 2.0)
 
-    def _resolve_upstox_token(self) -> str:
-        token = (os.environ.get("UPSTOX_ACCESS_TOKEN") or os.environ.get("UPSTOX_ANALYTICS_TOKEN") or "").strip()
-        if token:
-            return token
+    def _resolve_upstox_tokens(self) -> List[str]:
+        candidates = [
+            (os.environ.get("UPSTOX_ANALYTICS_TOKEN") or "").strip(),
+            (os.environ.get("UPSTOX_ACCESS_TOKEN") or "").strip(),
+        ]
         token_file = os.environ.get("UPSTOX_TOKEN_FILE", "").strip()
         if token_file and Path(token_file).exists():
             try:
                 data = json.loads(Path(token_file).read_text(encoding="utf-8"))
-                return str(data.get("access_token") or data.get("token") or "").strip()
+                tok = str(data.get("access_token") or data.get("token") or "").strip()
+                if tok:
+                    candidates.append(tok)
             except Exception:
-                return ""
-        return ""
+                pass
+        seen: set[str] = set()
+        out: List[str] = []
+        for t in candidates:
+            if t and t not in seen:
+                seen.add(t)
+                out.append(t)
+        return out
+
+    def _resolve_upstox_token(self) -> str:
+        tokens = self._resolve_upstox_tokens()
+        return tokens[0] if tokens else ""
+
+    @staticmethod
+    def _format_expiry_tag(expiry_iso: str) -> str:
+        try:
+            dt = datetime.strptime(expiry_iso[:10], "%Y-%m-%d")
+            return dt.strftime("%d%b").upper()
+        except Exception:
+            return expiry_iso[:10]
+
+    async def fetch_live_nifty_option_quote(
+        self,
+        strike: int,
+        option_type: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Fetch real live option LTP, nearest expiry date, and real Delta from Upstox Option Chain."""
+        tokens = self._resolve_upstox_tokens()
+        if not tokens:
+            return None
+
+        now_s = time.time()
+        for token in tokens:
+            headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+            try:
+                async with httpx.AsyncClient(timeout=8.0) as client:
+                    exp_cached_at, expiry = self._nearest_expiry_cache
+                    if not expiry or (now_s - exp_cached_at > 300.0):
+                        c_resp = await client.get(
+                            "https://api.upstox.com/v2/option/contract?instrument_key=NSE_INDEX|Nifty%2050",
+                            headers=headers,
+                        )
+                        if c_resp.status_code == 401:
+                            continue
+                        if c_resp.status_code != 200:
+                            continue
+                        exps = sorted(
+                            {
+                                str(c.get("expiry"))
+                                for c in (c_resp.json().get("data") or [])
+                                if c.get("expiry")
+                            }
+                        )
+                        if not exps:
+                            continue
+                        expiry = exps[0]
+                        self._nearest_expiry_cache = (now_s, expiry)
+
+                    oc_cached_at, oc_expiry, oc_rows = self._option_chain_cache
+                    if not oc_rows or oc_expiry != expiry or (now_s - oc_cached_at > 10.0):
+                        oc_resp = await client.get(
+                            f"https://api.upstox.com/v2/option/chain?instrument_key=NSE_INDEX|Nifty%2050&expiry_date={expiry}",
+                            headers=headers,
+                        )
+                        if oc_resp.status_code == 401:
+                            continue
+                        if oc_resp.status_code != 200:
+                            continue
+                        oc_rows = oc_resp.json().get("data") or []
+                        self._option_chain_cache = (now_s, expiry, oc_rows)
+
+                for row in oc_rows:
+                    if int(round(float(row.get("strike_price") or 0))) != int(strike):
+                        continue
+                    leg_key = "call_options" if option_type.upper() == "CE" else "put_options"
+                    leg = row.get(leg_key) or {}
+                    ltp = float((leg.get("market_data") or {}).get("ltp") or 0.0)
+                    delta = float((leg.get("option_greeks") or {}).get("delta") or 0.50)
+                    spot = float(row.get("underlying_spot_price") or 0.0)
+                    if ltp <= 0:
+                        return None
+                    exp_tag = self._format_expiry_tag(expiry)
+                    return {
+                        "ltp": round(ltp, 2),
+                        "delta": round(abs(delta), 3),
+                        "expiry": expiry,
+                        "expiry_tag": exp_tag,
+                        "spot": round(spot, 2),
+                        "option_symbol": f"NIFTY {exp_tag} {int(strike)} {option_type.upper()}",
+                    }
+            except Exception:
+                continue
+        return None
+
+    async def _fetch_nifty_5m_upstox(self, token: str) -> List[Candle]:
+        url = "https://api.upstox.com/v3/historical-candle/intraday/NSE_INDEX|Nifty%2050/minutes/5"
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.get(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+            if resp.status_code != 200:
+                return []
+            raw = (resp.json().get("data") or {}).get("candles") or []
+            out: List[Candle] = []
+            for row in raw:
+                if not isinstance(row, list) or len(row) < 5:
+                    continue
+                ts_ms = int(datetime.fromisoformat(str(row[0])).timestamp() * 1000)
+                out.append(Candle(ts_ms, float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5]) if len(row) > 5 else 0.0, True))
+            out.sort(key=lambda c: c.time_ms)
+            return out[-60:]
+        except Exception:
+            return []
 
     async def _fetch_nifty_yahoo_fallback(self) -> Optional[tuple[float, List[Candle]]]:
         url = "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=1d"
@@ -1358,22 +1486,27 @@ class IctPaperEngine:
     async def _run_nifty_upstox_poll(self) -> None:
         while self._running:
             try:
-                token = self._resolve_upstox_token()
+                tokens = self._resolve_upstox_tokens()
                 dt = now_ist()
                 in_nse = is_nse_market_open(dt)
                 if not in_nse:
                     self.feed_status["NIFTY50"] = "MARKET_CLOSED"
                 else:
                     upstox_ok = False
-                    if token:
+                    last_http: Optional[int] = None
+                    for token in tokens:
                         url = "https://api.upstox.com/v2/market-quote/ltp?instrument_key=NSE_INDEX|Nifty%2050"
                         async with httpx.AsyncClient(timeout=8.0) as client:
                             resp = await client.get(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+                        last_http = resp.status_code
                         if resp.status_code == 200:
                             data = resp.json().get("data", {})
                             item = next(iter(data.values()), None)
                             if item and item.get("last_price"):
                                 ltp = float(item["last_price"])
+                                candles_5m = await self._fetch_nifty_5m_upstox(token)
+                                if candles_5m:
+                                    self.candles_5m["NIFTY50"] = candles_5m
                                 bucket = int(time.time() // 60) * 60_000
                                 prev_c = self.candles_1m["NIFTY50"][-1] if self.candles_1m["NIFTY50"] else None
                                 if prev_c and prev_c.time_ms == bucket:
@@ -1381,11 +1514,23 @@ class IctPaperEngine:
                                 else:
                                     c = Candle(bucket, ltp, ltp, ltp, ltp, 0.0, False)
                                 self.feed_status["NIFTY50"] = "LIVE_UPSTOX"
-                                await self.process_tick("NIFTY50", ltp, c)
+
+                                # Fetch live option quote if there is an open NIFTY50 option trade
+                                open_opt = next((t for t in self.trades if t.symbol == "NIFTY50" and t.status == "OPEN" and t.strike and t.option_type), None)
+                                opt_ltp = None
+                                opt_delta = None
+                                if open_opt is not None:
+                                    oq = await self.fetch_live_nifty_option_quote(int(open_opt.strike), str(open_opt.option_type))
+                                    if oq:
+                                        opt_ltp = oq["ltp"]
+                                        opt_delta = oq["delta"]
+
+                                await self.process_tick("NIFTY50", ltp, c, option_ltp=opt_ltp, option_delta=opt_delta)
                                 upstox_ok = True
-                        else:
-                            self.feed_status["NIFTY50"] = f"UPSTOX_HTTP_{resp.status_code}"
+                                break
                     if not upstox_ok:
+                        if last_http is not None:
+                            self.feed_status["NIFTY50"] = f"UPSTOX_HTTP_{last_http}"
                         fb = await self._fetch_nifty_yahoo_fallback()
                         if fb is not None:
                             ltp, candles_5m = fb
@@ -1395,7 +1540,7 @@ class IctPaperEngine:
                             bucket = int(time.time() // 60) * 60_000
                             c = Candle(bucket, ltp, ltp, ltp, ltp, 0.0, False)
                             await self.process_tick("NIFTY50", ltp, c)
-                        elif not token:
+                        elif not tokens:
                             self.feed_status["NIFTY50"] = "TOKEN_UNSET"
             except asyncio.CancelledError:
                 break
