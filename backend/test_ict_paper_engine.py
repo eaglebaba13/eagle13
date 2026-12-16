@@ -550,6 +550,63 @@ class IctPaperEngineTests(unittest.TestCase):
 
             asyncio.run(scenario())
 
+    def test_screener_sync_is_isolated_from_ict_equity_and_risk_governor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "ict_screener_isolation.db")
+            eng = IctPaperEngine(db_path=db, initial_balance=100_000.0)
+
+            async def scenario():
+                res_open = await eng.sync_screener_trade(
+                    {
+                        "tradeId": "scr1m-CESC-S-1001",
+                        "symbol": "CESC",
+                        "bucket": "F&O",
+                        "direction": "BEARISH_REVERSAL",
+                        "entryPrice": 127.4,
+                        "slPrice": 128.4,
+                        "tp1Price": 125.9,
+                        "tp2Price": 124.9,
+                        "status": "OPEN",
+                        "beMoved": False,
+                        "livePrice": 126.8,
+                        "trailMode": "1M_EMA_5_15",
+                    }
+                )
+                self.assertTrue(res_open["ok"])
+                self.assertEqual(res_open["trade"]["strategy"], "SCREENER_1M")
+                self.assertEqual(res_open["trade"]["direction"], "SHORT")
+                self.assertEqual(res_open["trade"]["tp1Price"], 125.9)
+
+                # Closing Screener trade at TP2_HIT must NOT mutate ICT realized_balance or risk governor
+                res_close = await eng.sync_screener_trade(
+                    {
+                        "tradeId": "scr1m-CESC-S-1001",
+                        "symbol": "CESC",
+                        "bucket": "F&O",
+                        "direction": "SHORT",
+                        "entryPrice": 127.4,
+                        "slPrice": 127.4,
+                        "tp1Price": 125.9,
+                        "tp2Price": 124.9,
+                        "status": "CLOSED",
+                        "beMoved": True,
+                        "exitPrice": 124.9,
+                        "exitReason": "TP2_HIT",
+                        "trailMode": "1M_EMA_5_15",
+                    }
+                )
+                self.assertTrue(res_close["ok"])
+                state = eng.get_state()
+                self.assertEqual(state["realizedBalance"], 100_000.0)
+                self.assertEqual(state["floatingPnl"], 0.0)
+                self.assertEqual(state["currentRiskPct"], 1.0)
+                self.assertEqual(state["consecutiveWins"], 0)
+                self.assertEqual(len(state["equityHistory"]), 1)
+                self.assertEqual(state["trades"][0]["strategy"], "SCREENER_1M")
+                self.assertEqual(state["trades"][0]["exit_reason"], "TP2_HIT")
+
+            asyncio.run(scenario())
+
 
 if __name__ == "__main__":
     unittest.main()

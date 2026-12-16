@@ -7,6 +7,7 @@ import {
   SCREENER_WATCHLIST,
   computeEma,
   computeRsi,
+  computeScreenerTargets,
   computeStochasticK,
   computeWilliamsR,
   evaluateIntradayReversal,
@@ -395,6 +396,76 @@ describe("EagleBABA Multi-Asset Intraday Reversal Screener", () => {
     expect(msg).toContain("[SCREENER 1M CONFIRMED]");
     expect(msg).toContain("NIFTY50");
     expect(msg).toContain("BULLISH");
+    expect(msg).toContain("TP1 (1.5R)");
+    expect(msg).toContain("TP2 (2.5R)");
+    expect(msg).toContain("Trail: 1m 5/15 EMA");
+  });
+
+  it("computes TP1 (1.5R) & TP2 (2.5R), shifts SL to breakeven at TP1, and closes on BE_EXIT or TP2_HIT", () => {
+    const bullTargets = computeScreenerTargets(100, 96, "BULLISH_REVERSAL");
+    expect(bullTargets).toEqual({ tp1: 106, tp2: 110 });
+    const bearTargets = computeScreenerTargets(120, 124, "BEARISH_REVERSAL");
+    expect(bearTargets).toEqual({ tp1: 114, tp2: 110 });
+
+    const cescSpec = SCREENER_WATCHLIST.find((s) => s.symbol === "CESC")!;
+    const t0 = 1_765_000_000_000;
+    const baseTrigger = evaluateIntradayReversal({
+      spec: cescSpec,
+      candles5m: buildDowntrendCandles(25, 140, true),
+      candles1m: build1mTrendingCandles(60, "DOWN"),
+      marketStatus: "LIVE",
+      nowMs: t0,
+    });
+    expect(baseTrigger.reversalDirection).toBe("BULLISH_REVERSAL");
+
+    // Registry A: confirm BUY, touch TP1 (1.5R) -> BE SHIFT, then pull back to entry -> BE_EXIT
+    const regBe = new Map<string, ScreenerLatchedSetup>();
+    reconcileScreenerLatch(regBe, baseTrigger, t0);
+    const alignedBuy = {
+      ...baseTrigger,
+      reversalDirection: "NEUTRAL" as const,
+      ltp: 100,
+      ema5: 101,
+      ema15: 100,
+      ema50: 99,
+    };
+    const confirmed = reconcileScreenerLatch(regBe, alignedBuy, t0 + 60_000);
+    expect(confirmed.emaStatus).toBe("CONFIRMED_BUY");
+    expect(confirmed.tp1).toBeGreaterThan(100);
+    expect(confirmed.tp2).toBeGreaterThan(confirmed.tp1!);
+    expect(confirmed.beTrailActive).toBe(false);
+    expect(confirmed.trailStatus).toBe("ACTIVE");
+
+    const touchedTp1 = reconcileScreenerLatch(
+      regBe,
+      { ...alignedBuy, ltp: confirmed.tp1! },
+      t0 + 120_000,
+    );
+    expect(touchedTp1.beTrailActive).toBe(true);
+    expect(touchedTp1.activeSl).toBe(100);
+    expect(touchedTp1.trailStatus).toBe("BE SHIFT");
+
+    const beStopped = reconcileScreenerLatch(
+      regBe,
+      { ...alignedBuy, ltp: 100 },
+      t0 + 180_000,
+    );
+    expect(beStopped.isLatched).toBe(false);
+    expect(beStopped.closedEvent?.exitReason).toBe("BE_EXIT");
+    expect(beStopped.closedEvent?.beMoved).toBe(true);
+
+    // Registry B: confirm BUY, hit TP2 (2.5R) directly -> TP2_HIT
+    const regTp2 = new Map<string, ScreenerLatchedSetup>();
+    reconcileScreenerLatch(regTp2, baseTrigger, t0);
+    const conf2 = reconcileScreenerLatch(regTp2, alignedBuy, t0 + 60_000);
+    const tp2Hit = reconcileScreenerLatch(
+      regTp2,
+      { ...alignedBuy, ltp: conf2.tp2! },
+      t0 + 120_000,
+    );
+    expect(tp2Hit.isLatched).toBe(false);
+    expect(tp2Hit.closedEvent?.exitReason).toBe("TP2_HIT");
+    expect(tp2Hit.closedEvent?.pnlPct).toBeGreaterThan(0);
   });
 
   it("latches 5m Bearish Reversal after RSI cools, promotes on 1m EMA alignment, and auto-clears on SL or EMA crossback", () => {

@@ -431,8 +431,14 @@ function IntradayReversalScreenerPage() {
                                 {row.emaStatus}
                               </span>
                               {row.lifecycleStage === "ACTIVE" && (
-                                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold border bg-cyan-500/15 text-cyan-300 border-cyan-500/35">
-                                  ACTIVE
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                                    row.beTrailActive
+                                      ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                                      : "bg-cyan-500/15 text-cyan-300 border-cyan-500/35"
+                                  }`}
+                                >
+                                  {row.trailStatus ?? "ACTIVE"}
                                 </span>
                               )}
                               {row.lifecycleStage === "WATCH_LATCHED" && (
@@ -468,6 +474,12 @@ function IntradayReversalScreenerPage() {
                                     : ""}
                                   )
                                 </span>
+                              )}
+                              {row.tp1 != null && (
+                                <span>TP1 {fmt(row.tp1)}</span>
+                              )}
+                              {row.tp2 != null && (
+                                <span>TP2 {fmt(row.tp2)}</span>
                               )}
                             </div>
                           </div>

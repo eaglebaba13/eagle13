@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
+import os
 from contextlib import asynccontextmanager
+from typing import Any, Dict, Optional
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
@@ -29,7 +32,7 @@ app = FastAPI(title="EagleBABA ICT Paper Trading Engine", version="1.0.0", lifes
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_methods=["GET"],
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 
@@ -42,6 +45,21 @@ async def health():
 @app.get("/api/ict-paper/state")
 async def get_state():
     return engine.get_state()
+
+
+@app.post("/api/ict-paper/screener-sync")
+async def sync_screener_trade(
+    payload: Dict[str, Any],
+    x_internal_bridge_key: Optional[str] = Header(default=None, alias="X-Internal-Bridge-Key"),
+):
+    expected_secret = (os.environ.get("INTERNAL_BRIDGE_SECRET") or "").strip()
+    if expected_secret:
+        if not x_internal_bridge_key or not hmac.compare_digest(x_internal_bridge_key, expected_secret):
+            raise HTTPException(status_code=401, detail="Unauthorized internal bridge request")
+    try:
+        return await engine.sync_screener_trade(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/ict-paper/stream")

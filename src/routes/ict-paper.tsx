@@ -6,7 +6,7 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 export const Route = createFileRoute("/ict-paper")({
   component: IctPaperPage,
   head: () => ({
-    meta: [{ title: "ICT Paper Trading Desk | EagleBABA" }],
+    meta: [{ title: "PAPER-TRADING DESK | EagleBABA" }],
   }),
 });
 
@@ -17,7 +17,7 @@ function IctPaperPage() {
         <div className="flex items-center gap-2 font-mono text-xs">
           <span className="font-bold text-amber-400 tracking-wider">EAGLEBABA</span>
           <span className="text-zinc-600">/</span>
-          <span className="text-zinc-300">ICT Paper Trading</span>
+          <span className="text-zinc-300">PAPER-TRADING DESK</span>
         </div>
         <div className="flex items-center gap-2">
           <ThemeToggle />

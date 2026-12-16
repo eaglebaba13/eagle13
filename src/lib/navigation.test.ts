@@ -92,6 +92,13 @@ describe("Phase 24B · navigation filtering (personal terminal)", () => {
     expect(fno?.badge).toBe("NSE");
   });
 
+  it("registers ict-paper route labeled PAPER-TRADING DESK while keeping /ict-paper path intact", () => {
+    const desk = NAV_REGISTRY.find((n) => n.id === "ict-paper");
+    expect(desk).toBeDefined();
+    expect(desk?.label).toBe("PAPER-TRADING DESK");
+    expect(desk?.to).toBe("/ict-paper");
+  });
+
   it("resolveMobileDrawerNav returns all mobile-visible items", () => {
     const m = resolveMobileDrawerNav().map((i) => i.id);
     expect(m.length).toBeGreaterThan(0);

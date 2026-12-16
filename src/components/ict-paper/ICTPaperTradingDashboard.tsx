@@ -37,6 +37,10 @@ export interface IctPaperTrade {
   readonly amdPhase?: string | null;
   readonly crtStatus?: string | null;
   readonly ifvgActive?: boolean;
+  readonly strategy?: "ICT" | "SCREENER_1M" | string;
+  readonly bucket?: string | null;
+  readonly tp1Price?: number | null;
+  readonly trailMode?: string | null;
 }
 
 export interface IctAssetMetric {
@@ -96,6 +100,7 @@ export function ICTPaperTradingDashboard({
   const [connection, setConnection] = useState<"CONNECTING" | "LIVE_SSE" | "POLLING" | "UNAVAILABLE">("CONNECTING");
   const [assetFilter, setAssetFilter] = useState<string>("ALL");
   const [modelFilter, setModelFilter] = useState<string>("ALL");
+  const [strategyFilter, setStrategyFilter] = useState<"ALL" | "ICT" | "SCREENER_1M">("ALL");
 
   useEffect(() => {
     let closed = false;
@@ -172,6 +177,9 @@ export function ICTPaperTradingDashboard({
   const visibleTrades = useMemo(() => {
     const all = state?.trades ?? [];
     return all.filter((t) => {
+      const strat = (t.strategy ?? "ICT").toUpperCase();
+      if (strategyFilter === "ICT" && strat !== "ICT") return false;
+      if (strategyFilter === "SCREENER_1M" && strat !== "SCREENER_1M") return false;
       if (assetFilter !== "ALL" && t.symbol !== assetFilter) return false;
       if (modelFilter !== "ALL") {
         const matchesModel = t.model.includes(modelFilter);
@@ -183,7 +191,7 @@ export function ICTPaperTradingDashboard({
       }
       return true;
     });
-  }, [state?.trades, assetFilter, modelFilter]);
+  }, [state?.trades, strategyFilter, assetFilter, modelFilter]);
 
   const setupTagBreakdown = useMemo(() => {
     const all = state?.trades ?? [];
@@ -203,10 +211,10 @@ export function ICTPaperTradingDashboard({
       <div className="p-4 rounded-xl bg-[#11161f] border border-white/10 flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="text-[10px] uppercase tracking-widest text-amber-400 font-bold">
-            EagleBABA · ICT Models 11, 12, 13 · Silver Bullet · Unicorn
+            EagleBABA · ICT Strategy Lane &amp; Screener 1m Research Journal
           </div>
           <h1 className="text-lg font-bold text-zinc-100 mt-0.5">
-            ICT Algorithmic Paper-Trading Desk
+            PAPER-TRADING DESK
           </h1>
           <p className="text-[11px] text-zinc-400">
             Paper-Trading &amp; Research Only (NIFTY50, GOLD, BTCUSDT) · Auto Break-Even @ 75% · 50% Risk-Cut Governor
@@ -400,9 +408,31 @@ export function ICTPaperTradingDashboard({
       <div className="rounded-xl bg-[#11161f] border border-white/10 overflow-hidden">
         <div className="p-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
           <span className="font-bold text-zinc-200">
-            ACTIVE &amp; CLOSED ICT PAPER TRADES ({visibleTrades.length})
+            ACTIVE &amp; CLOSED PAPER TRADES ({visibleTrades.length})
           </span>
           <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1" role="group" aria-label="Strategy filter">
+              {(
+                [
+                  { id: "ALL", label: "ALL" },
+                  { id: "ICT", label: "ICT" },
+                  { id: "SCREENER_1M", label: "SCREENER 1M" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setStrategyFilter(opt.id)}
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                    strategyFilter === opt.id
+                      ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                      : "bg-[#090c10] text-zinc-400 border-white/10 hover:text-zinc-200"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             <div className="flex items-center gap-1">
               {["ALL", "Model 11", "Model 12", "Model 13", "Silver Bullet", "Unicorn", "IFVG", "CRT", "AMD"].map((mdl) => (
                 <button
@@ -469,6 +499,11 @@ export function ICTPaperTradingDashboard({
                           Δ{fmtNum(t.delta, 2)} · Idx SL {fmtNum(t.indexSlPoints, 1)}p · {t.lots ?? 1}L ({t.quantity} qty)
                         </div>
                       )}
+                      {t.strategy === "SCREENER_1M" && (
+                        <div className="text-[9px] text-emerald-300 font-normal">
+                          SCREENER 1M{t.bucket ? ` · ${t.bucket}` : ""} · 1m 5/15 EMA
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-2">
                       <span className={t.optionType === "PE" || t.direction === "SHORT" ? "text-rose-300 font-bold" : "text-emerald-300 font-bold"}>
@@ -485,7 +520,14 @@ export function ICTPaperTradingDashboard({
                     <td className="px-3 py-2">
                       {fmtNum(t.sl_price)} {t.be_moved && <span className="text-emerald-400 font-bold">(BE)</span>}
                     </td>
-                    <td className="px-3 py-2">{fmtNum(t.tp_price)}</td>
+                    <td className="px-3 py-2">
+                      <div>{fmtNum(t.tp_price)}</div>
+                      {t.tp1Price != null && (
+                        <div className="text-[9px] text-zinc-400">
+                          TP1 (1.5R): {fmtNum(t.tp1Price)}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-3 py-2">{fmtNum(t.risk_pct, 2)}%</td>
                     <td className="px-3 py-2">
                       <span

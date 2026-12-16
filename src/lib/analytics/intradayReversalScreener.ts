@@ -74,7 +74,33 @@ export const SCREENER_WATCHLIST: readonly ScreenerInstrumentSpec[] = [
 
 export type ScreenerLifecycleStage = "WATCH_LATCHED" | "ACTIVE" | "IDLE";
 
+export type ScreenerTrailStatus =
+  | "ACTIVE"
+  | "BE SHIFT"
+  | "TP2 HIT"
+  | "SL HIT"
+  | "BE EXIT"
+  | "EMA EXIT";
+
+export interface ScreenerClosedTradeEvent {
+  readonly tradeId: string;
+  readonly symbol: string;
+  readonly bucket: ScreenerAssetBucket;
+  readonly direction: "LONG" | "SHORT";
+  readonly entryPrice: number;
+  readonly exitPrice: number;
+  readonly exitReason: "TP2_HIT" | "SL_HIT" | "BE_EXIT" | "EMA_EXIT";
+  readonly sl: number;
+  readonly tp1: number;
+  readonly tp2: number;
+  readonly beMoved: boolean;
+  readonly pnlPct: number;
+  readonly openedAtIst: string;
+  readonly closedAtIst: string;
+}
+
 export interface ScreenerLatchedSetup {
+  readonly tradeId: string;
   readonly symbol: string;
   readonly direction: "BULLISH_REVERSAL" | "BEARISH_REVERSAL";
   readonly stage: "WATCH_1M_EMA" | "CONFIRMED_BUY" | "CONFIRMED_SELL";
@@ -82,6 +108,10 @@ export interface ScreenerLatchedSetup {
   readonly triggeredAtIst: string;
   readonly triggerLtp: number;
   readonly structuralSl: number;
+  readonly activeSl: number;
+  readonly tp1: number;
+  readonly tp2: number;
+  readonly beTrailActive: boolean;
   readonly confirmedAtMs?: number;
   readonly confirmedAtIst?: string;
   readonly entryPrice?: number;
@@ -113,8 +143,15 @@ export interface ScreenerScanResult {
   readonly triggerLtp?: number | null;
   readonly confirmedAtIst?: string | null;
   readonly entryPrice?: number | null;
+  readonly tp1?: number | null;
+  readonly tp2?: number | null;
+  readonly activeSl?: number | null;
+  readonly beTrailActive?: boolean;
+  readonly trailStatus?: ScreenerTrailStatus | null;
+  readonly tradeId?: string | null;
   readonly livePnlPct?: number | null;
   readonly isLatched?: boolean;
+  readonly closedEvent?: ScreenerClosedTradeEvent | null;
 }
 
 export interface ScreenerAlertStatus {
@@ -390,11 +427,25 @@ export function formatIstHhMm(ms: number): string {
   return `${hh}:${mm}`;
 }
 
+export function computeScreenerTargets(
+  entryPrice: number,
+  structuralSl: number,
+  direction: "BULLISH_REVERSAL" | "BEARISH_REVERSAL",
+): { tp1: number; tp2: number } {
+  const risk = Math.max(0.01, Math.abs(entryPrice - structuralSl));
+  const sign = direction === "BULLISH_REVERSAL" ? 1 : -1;
+  return {
+    tp1: round2(entryPrice + sign * 1.5 * risk),
+    tp2: round2(entryPrice + sign * 2.5 * risk),
+  };
+}
+
 /**
  * Pure stateful lifecycle reconciler:
  *  - Stage 1 Latch (45m): pins BULLISH_REVERSAL / BEARISH_REVERSAL even after 5m RSI/Stoch/%R cool down.
- *  - Stage 2 Confirmation: promotes to CONFIRMED_BUY / CONFIRMED_SELL when 1m 5/15/50 EMA aligns.
- *  - Stage 3 Auto-Clear: clears on SL_HIT, 1m 5/15 EMA crossback (EMA_EXIT), session close, or 2h max TTL.
+ *  - Stage 2 Confirmation: promotes to CONFIRMED_BUY / CONFIRMED_SELL when 1m 5/15/50 EMA aligns,
+ *    computing TP1 (1.5R BE shift) & TP2 (2.5R).
+ *  - Stage 3 Trailing & Auto-Clear: shifts SL to BE at TP1, exits cleanly on TP2_HIT, SL_HIT/BE_EXIT, EMA_EXIT, or 2h TTL.
  */
 export function reconcileScreenerLatch(
   registry: Map<string, ScreenerLatchedSetup>,
@@ -415,7 +466,10 @@ export function reconcileScreenerLatch(
     ) {
       const triggerLtp = rawResult.ltp ?? 0;
       const structuralSl = rawResult.suggestedSl ?? triggerLtp;
+      const { tp1, tp2 } = computeScreenerTargets(triggerLtp, structuralSl, rawResult.reversalDirection);
+      const dirTag = rawResult.reversalDirection === "BULLISH_REVERSAL" ? "L" : "S";
       registry.set(sym, {
+        tradeId: `scr1m-${sym}-${dirTag}-${nowMs}`,
         symbol: sym,
         direction: rawResult.reversalDirection,
         stage: "WATCH_1M_EMA",
@@ -423,6 +477,10 @@ export function reconcileScreenerLatch(
         triggeredAtIst: formatIstHhMm(nowMs),
         triggerLtp,
         structuralSl,
+        activeSl: structuralSl,
+        tp1,
+        tp2,
+        beTrailActive: false,
       });
     }
   }
@@ -433,31 +491,75 @@ export function reconcileScreenerLatch(
       ...rawResult,
       lifecycleStage: "IDLE",
       isLatched: false,
+      closedEvent: null,
     };
   }
 
   const ltp = rawResult.ltp;
 
-  // Stage 3 Active Trade Auto-Clear rules
+  // Stage 3 Active Trade Trailing & Auto-Clear rules
   if (latch.stage === "CONFIRMED_BUY" || latch.stage === "CONFIRMED_SELL") {
+    const entry = latch.entryPrice ?? latch.triggerLtp;
+    const isBuy = latch.stage === "CONFIRMED_BUY";
+
+    // Shift SL to Breakeven once TP1 (1.5R) is touched
+    if (!latch.beTrailActive && ltp !== null) {
+      const touchedTp1 = isBuy ? ltp >= latch.tp1 : ltp <= latch.tp1;
+      if (touchedTp1) {
+        latch = {
+          ...latch,
+          beTrailActive: true,
+          activeSl: entry,
+        };
+        registry.set(sym, latch);
+      }
+    }
+
     const activeAge = nowMs - (latch.confirmedAtMs ?? latch.triggeredAtMs);
-    const slHit =
-      ltp !== null &&
-      ((latch.stage === "CONFIRMED_BUY" && ltp <= latch.structuralSl) ||
-        (latch.stage === "CONFIRMED_SELL" && ltp >= latch.structuralSl));
+    const hitTp2 = ltp !== null && (isBuy ? ltp >= latch.tp2 : ltp <= latch.tp2);
+    const hitSl = ltp !== null && (isBuy ? ltp <= latch.activeSl : ltp >= latch.activeSl);
     const emaExit =
       rawResult.ema5 !== null &&
       rawResult.ema15 !== null &&
-      ((latch.stage === "CONFIRMED_BUY" && rawResult.ema5 < rawResult.ema15) ||
-        (latch.stage === "CONFIRMED_SELL" && rawResult.ema5 > rawResult.ema15));
+      ((isBuy && rawResult.ema5 < rawResult.ema15) ||
+        (!isBuy && rawResult.ema5 > rawResult.ema15));
     const expired = activeAge > SCREENER_ACTIVE_TTL_MS || rawResult.marketStatus === "MARKET_CLOSED";
 
-    if (slHit || emaExit || expired) {
+    if (hitTp2 || hitSl || emaExit || expired) {
+      const exitReason: ScreenerClosedTradeEvent["exitReason"] = hitTp2
+        ? "TP2_HIT"
+        : hitSl
+          ? latch.beTrailActive
+            ? "BE_EXIT"
+            : "SL_HIT"
+          : "EMA_EXIT";
+      const exitPx = hitTp2 ? latch.tp2 : hitSl ? latch.activeSl : (ltp ?? entry);
+      const closedPnlPct =
+        entry > 0
+          ? round2(isBuy ? ((exitPx - entry) / entry) * 100 : ((entry - exitPx) / entry) * 100)
+          : 0;
+      const closedEvent: ScreenerClosedTradeEvent = {
+        tradeId: latch.tradeId,
+        symbol: sym,
+        bucket: rawResult.bucket,
+        direction: isBuy ? "LONG" : "SHORT",
+        entryPrice: entry,
+        exitPrice: round2(exitPx),
+        exitReason,
+        sl: latch.activeSl,
+        tp1: latch.tp1,
+        tp2: latch.tp2,
+        beMoved: latch.beTrailActive,
+        pnlPct: closedPnlPct,
+        openedAtIst: latch.confirmedAtIst ?? latch.triggeredAtIst,
+        closedAtIst: formatIstHhMm(nowMs),
+      };
       registry.delete(sym);
       return {
         ...rawResult,
         lifecycleStage: "IDLE",
         isLatched: false,
+        closedEvent,
       };
     }
   } else {
@@ -469,6 +571,7 @@ export function reconcileScreenerLatch(
         ...rawResult,
         lifecycleStage: "IDLE",
         isLatched: false,
+        closedEvent: null,
       };
     }
 
@@ -487,21 +590,29 @@ export function reconcileScreenerLatch(
       rawResult.ema15 < rawResult.ema50;
 
     if (latch.direction === "BULLISH_REVERSAL" && bullEmaAligned) {
+      const entry = ltp ?? latch.triggerLtp;
+      const { tp1, tp2 } = computeScreenerTargets(entry, latch.structuralSl, "BULLISH_REVERSAL");
       latch = {
         ...latch,
         stage: "CONFIRMED_BUY",
         confirmedAtMs: nowMs,
         confirmedAtIst: formatIstHhMm(nowMs),
-        entryPrice: ltp ?? latch.triggerLtp,
+        entryPrice: entry,
+        tp1,
+        tp2,
       };
       registry.set(sym, latch);
     } else if (latch.direction === "BEARISH_REVERSAL" && bearEmaAligned) {
+      const entry = ltp ?? latch.triggerLtp;
+      const { tp1, tp2 } = computeScreenerTargets(entry, latch.structuralSl, "BEARISH_REVERSAL");
       latch = {
         ...latch,
         stage: "CONFIRMED_SELL",
         confirmedAtMs: nowMs,
         confirmedAtIst: formatIstHhMm(nowMs),
-        entryPrice: ltp ?? latch.triggerLtp,
+        entryPrice: entry,
+        tp1,
+        tp2,
       };
       registry.set(sym, latch);
     }
@@ -518,14 +629,27 @@ export function reconcileScreenerLatch(
           : null;
   }
 
-  const slDistance = ltp !== null ? round2(Math.abs(ltp - latch.structuralSl)) : rawResult.slDistance;
+  const activeSl = latch.activeSl;
+  const slDistance = ltp !== null ? round2(Math.abs(ltp - activeSl)) : rawResult.slDistance;
   const slPct = ltp !== null && ltp > 0 && slDistance !== null ? round2((slDistance / ltp) * 100) : rawResult.slPct;
+  const trailStatus: ScreenerTrailStatus =
+    latch.stage === "WATCH_1M_EMA"
+      ? "ACTIVE"
+      : latch.beTrailActive
+        ? "BE SHIFT"
+        : "ACTIVE";
 
   return {
     ...rawResult,
     reversalDirection: latch.direction,
     emaStatus: latch.stage,
-    suggestedSl: latch.structuralSl,
+    suggestedSl: activeSl,
+    activeSl,
+    tp1: latch.tp1,
+    tp2: latch.tp2,
+    beTrailActive: latch.beTrailActive,
+    trailStatus,
+    tradeId: latch.tradeId,
     slDistance,
     slPct,
     lifecycleStage: latch.stage === "WATCH_1M_EMA" ? "WATCH_LATCHED" : "ACTIVE",
@@ -535,6 +659,7 @@ export function reconcileScreenerLatch(
     entryPrice: entry,
     livePnlPct,
     isLatched: true,
+    closedEvent: null,
   };
 }
 
@@ -635,13 +760,16 @@ export function formatScreenerConfirmedAlert(
   const wr = item.williamsR14 !== null ? item.williamsR14.toFixed(2) : "—";
   const sl = item.suggestedSl !== null ? item.suggestedSl.toFixed(2) : "—";
   const slDist = item.slDistance !== null ? item.slDistance.toFixed(2) : "—";
+  const tp1 = item.tp1 !== null && item.tp1 !== undefined ? item.tp1.toFixed(2) : "—";
+  const tp2 = item.tp2 !== null && item.tp2 !== undefined ? item.tp2.toFixed(2) : "—";
 
   return [
     `[SCREENER 1M CONFIRMED] ${item.symbol} (${item.bucket})`,
     `Direction: ${dir} (${item.emaStatus})`,
     `LTP: ${ltp}`,
     `5m RSI: ${rsi} | Stoch: ${stoch} | %R: ${wr}`,
-    `Suggested Structural SL: ${sl} (Dist: ${slDist})`,
+    `SL: ${sl} (Dist: ${slDist}) | TP1 (1.5R): ${tp1} | TP2 (2.5R): ${tp2}`,
+    `Trail: 1m 5/15 EMA (BE @ TP1)`,
     `Time: ${timestampIst}`,
   ].join("\n");
 }

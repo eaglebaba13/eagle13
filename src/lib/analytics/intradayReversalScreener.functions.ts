@@ -361,6 +361,27 @@ async function scanInstrument(
 
   const result = reconcileScreenerLatch(screenerLatchRegistry, evaluated, nowMs);
 
+  if (result.closedEvent) {
+    const ev = result.closedEvent;
+    await syncScreenerTradeToPaperDesk({
+      tradeId: ev.tradeId,
+      symbol: ev.symbol,
+      bucket: ev.bucket,
+      direction: ev.direction,
+      entryPrice: ev.entryPrice,
+      slPrice: ev.sl,
+      initialSlPrice: ev.sl,
+      tp1Price: ev.tp1,
+      tp2Price: ev.tp2,
+      status: "CLOSED",
+      beMoved: ev.beMoved,
+      exitPrice: ev.exitPrice,
+      exitReason: ev.exitReason,
+      closedAt: new Date(nowMs).toISOString(),
+      trailMode: "1M_EMA_5_15",
+    });
+  }
+
   if (result.ltp !== null && result.rsi14 !== null) {
     lastKnownGoodBySymbol.set(spec.symbol, { result, cachedAtMs: nowMs });
   }
@@ -500,6 +521,72 @@ async function dispatchScreenerConfirmedAlerts(
   };
 }
 
+const lastPaperSyncSignatureByTradeId = new Map<string, string>();
+
+async function syncScreenerTradeToPaperDesk(payload: Record<string, unknown>): Promise<void> {
+  const tradeId = String(payload.tradeId ?? "");
+  const sig = JSON.stringify([
+    payload.status,
+    payload.beMoved,
+    payload.slPrice,
+    payload.exitPrice,
+    payload.exitReason,
+    payload.livePrice,
+  ]);
+  if (tradeId && lastPaperSyncSignatureByTradeId.get(tradeId) === sig) {
+    return;
+  }
+  const baseUrl = (process.env.ICT_PAPER_BACKEND_URL || "http://eaglebaba-ict-paper:8000").replace(/\/+$/, "");
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const secret = (process.env.INTERNAL_BRIDGE_SECRET ?? "").trim();
+  if (secret) {
+    headers["X-Internal-Bridge-Key"] = secret;
+  }
+  try {
+    const res = await fetch(`${baseUrl}/api/ict-paper/screener-sync`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (res.ok && tradeId) {
+      lastPaperSyncSignatureByTradeId.set(tradeId, sig);
+      if (lastPaperSyncSignatureByTradeId.size > 400) {
+        const firstKey = lastPaperSyncSignatureByTradeId.keys().next().value;
+        if (firstKey) lastPaperSyncSignatureByTradeId.delete(firstKey);
+      }
+    }
+  } catch (err) {
+    console.warn("[screener-paper-sync] failed:", err instanceof Error ? err.message : String(err));
+  }
+}
+
+async function syncActiveScreenerTradesToPaperDesk(
+  results: readonly ScreenerScanResult[],
+): Promise<void> {
+  for (const row of results) {
+    const isConfirmed =
+      row.emaStatus === "CONFIRMED_BUY" || row.emaStatus === "CONFIRMED_SELL";
+    if (!isConfirmed || !row.tradeId || row.entryPrice == null) continue;
+    await syncScreenerTradeToPaperDesk({
+      tradeId: row.tradeId,
+      symbol: row.symbol,
+      bucket: row.bucket,
+      direction: row.reversalDirection,
+      entryPrice: row.entryPrice,
+      slPrice: row.activeSl ?? row.suggestedSl ?? row.entryPrice,
+      initialSlPrice: row.suggestedSl ?? row.entryPrice,
+      tp1Price: row.tp1 ?? null,
+      tp2Price: row.tp2 ?? row.entryPrice,
+      status: "OPEN",
+      beMoved: Boolean(row.beTrailActive),
+      livePrice: row.ltp ?? row.entryPrice,
+      trailMode: "1M_EMA_5_15",
+      rationale: `Screener 1m EMA (5/15/50) confirmed [${row.bucket}] · ${row.trailStatus ?? "ACTIVE"}`,
+    });
+  }
+}
+
 export const fetchIntradayReversalScreener = createServerFn({ method: "GET" })
   .validator((input: { alertsEnabled?: boolean } | undefined) => ({
     alertsEnabled: input?.alertsEnabled !== false,
@@ -547,6 +634,7 @@ export const fetchIntradayReversalScreener = createServerFn({ method: "GET" })
       data.alertsEnabled,
       snapshot.generatedAtIst,
     );
+    await syncActiveScreenerTradesToPaperDesk(snapshot.results);
     return {
       ...snapshot,
       alertStatus,

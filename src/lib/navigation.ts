@@ -113,7 +113,7 @@ export const NAV_REGISTRY: NavItem[] = [
   },
   {
     id: "ict-paper",
-    label: "ICT Paper Trading",
+    label: "PAPER-TRADING DESK",
     icon: Activity,
     to: "/ict-paper",
     section: "CORE",

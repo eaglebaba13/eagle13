@@ -150,6 +150,10 @@ class PaperTrade:
     amd_phase: Optional[str] = None
     crt_status: Optional[str] = None
     ifvg_active: bool = False
+    strategy: str = "ICT"
+    bucket: Optional[str] = None
+    tp1_price: Optional[float] = None
+    trail_mode: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -167,6 +171,8 @@ class PaperTrade:
                 "amdPhase": self.amd_phase,
                 "crtStatus": self.crt_status,
                 "ifvgActive": self.ifvg_active,
+                "tp1Price": self.tp1_price,
+                "trailMode": self.trail_mode,
             }
         )
         return d
@@ -781,7 +787,11 @@ class IctPaperEngine:
                     setup_tag TEXT,
                     amd_phase TEXT,
                     crt_status TEXT,
-                    ifvg_active INTEGER
+                    ifvg_active INTEGER,
+                    strategy TEXT,
+                    bucket TEXT,
+                    tp1_price REAL,
+                    trail_mode TEXT
                 );
                 CREATE TABLE IF NOT EXISTS equity_history (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -808,6 +818,10 @@ class IctPaperEngine:
                 "amd_phase TEXT",
                 "crt_status TEXT",
                 "ifvg_active INTEGER",
+                "strategy TEXT",
+                "bucket TEXT",
+                "tp1_price REAL",
+                "trail_mode TEXT",
             ):
                 try:
                     conn.execute(f"ALTER TABLE trades ADD COLUMN {col_def}")
@@ -871,6 +885,10 @@ class IctPaperEngine:
                     amd_phase=r["amd_phase"] if "amd_phase" in r.keys() else None,
                     crt_status=r["crt_status"] if "crt_status" in r.keys() else None,
                     ifvg_active=bool(r["ifvg_active"]) if "ifvg_active" in r.keys() and r["ifvg_active"] is not None else False,
+                    strategy=(r["strategy"] if "strategy" in r.keys() and r["strategy"] else "ICT"),
+                    bucket=r["bucket"] if "bucket" in r.keys() else None,
+                    tp1_price=float(r["tp1_price"]) if "tp1_price" in r.keys() and r["tp1_price"] is not None else None,
+                    trail_mode=r["trail_mode"] if "trail_mode" in r.keys() else None,
                 )
                 for r in trade_rows
             ]
@@ -910,8 +928,8 @@ class IctPaperEngine:
         with self._conn() as conn:
             conn.execute(
                 """
-                INSERT INTO trades (id, symbol, model, direction, entry_price, sl_price, initial_sl_price, tp_price, risk_pct, risk_amount, quantity, status, be_moved, exit_price, exit_reason, pnl, kill_zone, rationale, opened_at, closed_at, option_symbol, option_type, strike, delta, index_atr, index_sl_points, option_entry, option_sl, option_tp, lots, lot_size, index_entry_price, setup_tag, amd_phase, crt_status, ifvg_active)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO trades (id, symbol, model, direction, entry_price, sl_price, initial_sl_price, tp_price, risk_pct, risk_amount, quantity, status, be_moved, exit_price, exit_reason, pnl, kill_zone, rationale, opened_at, closed_at, option_symbol, option_type, strike, delta, index_atr, index_sl_points, option_entry, option_sl, option_tp, lots, lot_size, index_entry_price, setup_tag, amd_phase, crt_status, ifvg_active, strategy, bucket, tp1_price, trail_mode)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                   sl_price=excluded.sl_price,
                   option_sl=excluded.option_sl,
@@ -920,7 +938,10 @@ class IctPaperEngine:
                   exit_price=excluded.exit_price,
                   exit_reason=excluded.exit_reason,
                   pnl=excluded.pnl,
-                  closed_at=excluded.closed_at
+                  closed_at=excluded.closed_at,
+                  rationale=excluded.rationale,
+                  tp1_price=excluded.tp1_price,
+                  trail_mode=excluded.trail_mode
                 """,
                 (
                     t.id, t.symbol, t.model, t.direction, t.entry_price, t.sl_price,
@@ -931,22 +952,24 @@ class IctPaperEngine:
                     t.index_sl_points, t.option_entry, t.option_sl, t.option_tp,
                     t.lots, t.lot_size, t.index_entry_price,
                     t.setup_tag, t.amd_phase, t.crt_status, int(t.ifvg_active),
+                    t.strategy, t.bucket, t.tp1_price, t.trail_mode,
                 ),
             )
-            self._save_account_locked(conn)
-            if t.status == "CLOSED":
-                eq = self.realized_balance + self.floating_pnl()
-                point = {"timestamp": t.closed_at or now_ist().isoformat(), "equity": round(eq, 2), "realizedBalance": round(self.realized_balance, 2)}
-                conn.execute(
-                    "INSERT INTO equity_history (timestamp, equity, realized_balance) VALUES (?, ?, ?)",
-                    (point["timestamp"], point["equity"], point["realizedBalance"]),
-                )
-                self.equity_history = (self.equity_history + [point])[-240:]
+            if t.strategy == "ICT":
+                self._save_account_locked(conn)
+                if t.status == "CLOSED":
+                    eq = self.realized_balance + self.floating_pnl()
+                    point = {"timestamp": t.closed_at or now_ist().isoformat(), "equity": round(eq, 2), "realizedBalance": round(self.realized_balance, 2)}
+                    conn.execute(
+                        "INSERT INTO equity_history (timestamp, equity, realized_balance) VALUES (?, ?, ?)",
+                        (point["timestamp"], point["equity"], point["realizedBalance"]),
+                    )
+                    self.equity_history = (self.equity_history + [point])[-240:]
 
     def floating_pnl(self) -> float:
         total = 0.0
         for t in self.trades:
-            if t.status != "OPEN":
+            if t.status != "OPEN" or t.strategy != "ICT":
                 continue
             if t.symbol == "NIFTY50" and t.option_entry is not None:
                 total += t.pnl
@@ -1048,9 +1071,9 @@ class IctPaperEngine:
                     if len(c5) > 60:
                         del c5[:-60]
 
-            # 1. Manage OPEN trades for symbol
+            # 1. Manage OPEN trades for symbol (ICT strategy lane only)
             for idx, t in enumerate(self.trades):
-                if t.symbol != symbol or t.status != "OPEN":
+                if t.symbol != symbol or t.status != "OPEN" or t.strategy != "ICT":
                     continue
                 if t.symbol == "NIFTY50" and t.option_entry is not None:
                     if option_ltp is not None:
@@ -1101,8 +1124,8 @@ class IctPaperEngine:
                 else:
                     t.pnl = round(fav_move * t.quantity, 2)
 
-            # 2. Check new FVG setup if no open trade on symbol & in Kill Zone
-            has_open = any(t.symbol == symbol and t.status == "OPEN" for t in self.trades)
+            # 2. Check new FVG setup if no open ICT trade on symbol & in Kill Zone
+            has_open = any(t.symbol == symbol and t.status == "OPEN" and t.strategy == "ICT" for t in self.trades)
             in_kz, kz_label = is_in_kill_zone(symbol, tick_dt)
             in_sb, sb_label = is_in_silver_bullet_window(symbol, tick_dt)
             spot_is_fresh = (
@@ -1229,11 +1252,121 @@ class IctPaperEngine:
             await self.whatsapp_notifier.send(wa_msg)
         await self._broadcast()
 
+    async def sync_screener_trade(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Upsert an isolated Screener 1m confirmed paper trade without touching ICT virtual equity."""
+        trade_id = str(payload.get("tradeId") or "").strip()
+        symbol = str(payload.get("symbol") or "").strip().upper()
+        if not trade_id or not symbol:
+            raise ValueError("tradeId and symbol are required")
+
+        dir_raw = str(payload.get("direction") or "").strip().upper()
+        direction = "LONG" if dir_raw in ("LONG", "BULLISH", "BULLISH_REVERSAL", "CONFIRMED_BUY", "BUY") else "SHORT"
+        entry_price = round(float(payload.get("entryPrice") or 0.0), 4)
+        initial_sl = round(float(payload.get("initialSlPrice") or payload.get("slPrice") or entry_price), 4)
+        active_sl = round(float(payload.get("slPrice") or initial_sl), 4)
+        tp1_price = round(float(payload.get("tp1Price") or 0.0), 4) if payload.get("tp1Price") is not None else None
+        tp2_price = round(float(payload.get("tp2Price") or payload.get("tpPrice") or entry_price), 4)
+        status_raw = str(payload.get("status") or "OPEN").strip().upper()
+        status = "CLOSED" if status_raw == "CLOSED" else "OPEN"
+        be_moved = bool(payload.get("beMoved") or payload.get("beTrailActive") or False)
+        exit_price = round(float(payload["exitPrice"]), 4) if payload.get("exitPrice") is not None else None
+        exit_reason = str(payload["exitReason"]) if payload.get("exitReason") else None
+        live_px = float(payload["livePrice"]) if payload.get("livePrice") is not None else (exit_price if exit_price is not None else entry_price)
+        if payload.get("pnl") is not None:
+            pnl = round(float(payload["pnl"]), 2)
+        else:
+            ref_px = exit_price if (status == "CLOSED" and exit_price is not None) else live_px
+            diff = (ref_px - entry_price) if direction == "LONG" else (entry_price - ref_px)
+            pnl = round(diff, 2)
+
+        bucket = str(payload.get("bucket") or "").strip() or None
+        trail_mode = str(payload.get("trailMode") or "1M_EMA_5_15").strip()
+        opened_at = str(payload.get("openedAt") or now_ist().isoformat())
+        closed_at = str(payload.get("closedAt") or now_ist().isoformat()) if status == "CLOSED" else None
+        rationale = str(
+            payload.get("rationale")
+            or f"Screener 1m EMA (5/15/50) confirmed [{bucket or 'MULTI'}] · TP1={tp1_price or '—'} · TP2={tp2_price}"
+        )
+        risk_amount = round(abs(entry_price - initial_sl), 2)
+
+        async with self._lock:
+            existing_idx = next(
+                (i for i, item in enumerate(self.trades) if item.id == trade_id and item.strategy == "SCREENER_1M"),
+                None,
+            )
+            if existing_idx is not None:
+                prev = self.trades[existing_idx]
+                opened_at = prev.opened_at
+                initial_sl = prev.initial_sl_price
+                risk_amount = prev.risk_amount
+                trade = PaperTrade(
+                    id=prev.id,
+                    symbol=symbol,
+                    model="SCREENER 1M EMA",
+                    direction=direction,
+                    entry_price=prev.entry_price,
+                    sl_price=active_sl,
+                    initial_sl_price=initial_sl,
+                    tp_price=tp2_price,
+                    risk_pct=0.0,
+                    risk_amount=risk_amount,
+                    quantity=1.0,
+                    status=status,
+                    be_moved=be_moved or prev.be_moved,
+                    exit_price=exit_price,
+                    exit_reason=exit_reason,
+                    pnl=pnl,
+                    kill_zone=bucket or prev.kill_zone,
+                    rationale=rationale,
+                    opened_at=opened_at,
+                    closed_at=closed_at,
+                    setup_tag="SCREENER_1M",
+                    strategy="SCREENER_1M",
+                    bucket=bucket or prev.bucket,
+                    tp1_price=tp1_price if tp1_price is not None else prev.tp1_price,
+                    trail_mode=trail_mode,
+                )
+                self.trades[existing_idx] = trade
+            else:
+                trade = PaperTrade(
+                    id=trade_id,
+                    symbol=symbol,
+                    model="SCREENER 1M EMA",
+                    direction=direction,
+                    entry_price=entry_price,
+                    sl_price=active_sl,
+                    initial_sl_price=initial_sl,
+                    tp_price=tp2_price,
+                    risk_pct=0.0,
+                    risk_amount=risk_amount,
+                    quantity=1.0,
+                    status=status,
+                    be_moved=be_moved,
+                    exit_price=exit_price,
+                    exit_reason=exit_reason,
+                    pnl=pnl,
+                    kill_zone=bucket or "INTRADAY",
+                    rationale=rationale,
+                    opened_at=opened_at,
+                    closed_at=closed_at,
+                    setup_tag="SCREENER_1M",
+                    strategy="SCREENER_1M",
+                    bucket=bucket,
+                    tp1_price=tp1_price,
+                    trail_mode=trail_mode,
+                )
+                self.trades.insert(0, trade)
+                self.trades = self.trades[:200]
+            self._upsert_trade(trade)
+
+        await self._broadcast()
+        return {"ok": True, "trade": trade.to_dict()}
+
     def get_state(self) -> Dict[str, Any]:
         dt = now_ist()
         per_asset: Dict[str, Any] = {}
         for sym in ASSETS:
-            sym_trades = [t for t in self.trades if t.symbol == sym]
+            sym_trades = [t for t in self.trades if t.symbol == sym and t.strategy == "ICT"]
             closed = [t for t in sym_trades if t.status == "CLOSED"]
             wins = sum(1 for t in closed if t.pnl > 0)
             losses = sum(1 for t in closed if t.pnl < 0)
@@ -1263,7 +1396,7 @@ class IctPaperEngine:
                 "floatingPnl": round(sum(t.pnl for t in sym_trades if t.status == "OPEN"), 2),
             }
 
-        closed_all = [t for t in self.trades if t.status == "CLOSED"]
+        closed_all = [t for t in self.trades if t.status == "CLOSED" and t.strategy == "ICT"]
         wins_all = sum(1 for t in closed_all if t.pnl > 0)
         losses_all = sum(1 for t in closed_all if t.pnl < 0)
         return {
