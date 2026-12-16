@@ -11,7 +11,10 @@ from ict_paper_engine import (
     IctPaperEngine,
     TelegramNotifier,
     WhatsAppGroupNotifier,
+    classify_amd_phase,
+    detect_crt_setup,
     detect_ict_fvg_setup,
+    detect_ifvg_setup,
     is_in_kill_zone,
     is_in_silver_bullet_window,
     is_nse_market_open,
@@ -385,6 +388,49 @@ class IctPaperEngineTests(unittest.TestCase):
         self.assertEqual(uni_setup["option_type"], "CE")
         self.assertGreaterEqual(uni_setup["index_sl_points"], 15.0)
         self.assertLessEqual(uni_setup["index_sl_points"], 25.0)
+
+    def test_ifvg_crt_amd_confluences_and_nifty_sl_cap(self):
+        base = 1_700_000_000_000
+
+        # 1. IFVG: wick-only rejection does NOT invert; full body close DOES invert
+        wick_only = [
+            Candle(base + 0 * 300_000, 24110, 24112, 24100, 24102),
+            Candle(base + 1 * 300_000, 24102, 24103, 24085, 24088),
+            Candle(base + 2 * 300_000, 24088, 24090, 24080, 24084),
+            Candle(base + 3 * 300_000, 24085, 24095, 24082, 24092),
+            Candle(base + 4 * 300_000, 24092, 24106, 24090, 24098),  # closes inside
+        ]
+        self.assertIsNone(detect_ifvg_setup("NIFTY50", wick_only, 24098.0, "NSE Morning"))
+
+        body_close = wick_only[:-1] + [Candle(base + 4 * 300_000, 24094, 24108, 24093, 24105)]
+        ifvg_res = detect_ifvg_setup("NIFTY50", body_close, 24105.0, "NSE Morning")
+        self.assertIsNotNone(ifvg_res)
+        assert ifvg_res is not None
+        self.assertEqual(ifvg_res["setup_tag"], "ICT_IFVG")
+        self.assertEqual(ifvg_res["option_type"], "CE")
+        self.assertGreaterEqual(ifvg_res["index_sl_points"], 15.0)
+        self.assertLessEqual(ifvg_res["index_sl_points"], 25.0)
+
+        # 2. CRT: sweep beyond reference low + close back inside range
+        crt_bars = [
+            Candle(base + i * 300_000, 24010, 24060, 24000, 24040)
+            for i in range(6)
+        ] + [
+            Candle(base + 6 * 300_000, 24015, 24020, 23992, 24004),
+            Candle(base + 7 * 300_000, 24004, 24018, 24001, 24014),
+        ]
+        crt_status, crt_setup = detect_crt_setup("NIFTY50", crt_bars, 24014.0, "NSE Morning")
+        self.assertEqual(crt_status, "BULLISH_CRT_SWEEP")
+        self.assertIsNotNone(crt_setup)
+        assert crt_setup is not None
+        self.assertEqual(crt_setup["setup_tag"], "ICT_CRT")
+
+        # 3. AMD: Accumulation vs Distribution
+        accum_bars = [Candle(base + i * 300_000, 24000, 24015, 23995, 24008) for i in range(8)]
+        self.assertEqual(classify_amd_phase(accum_bars)[0], "ACCUMULATION")
+
+        dist_bars = accum_bars[:-1] + [Candle(base + 7 * 300_000, 24012, 24040, 24010, 24035)]
+        self.assertEqual(classify_amd_phase(dist_bars)[0], "DISTRIBUTION")
 
 
 if __name__ == "__main__":

@@ -143,6 +143,10 @@ class PaperTrade:
     lots: Optional[int] = None
     lot_size: Optional[int] = None
     index_entry_price: Optional[float] = None
+    setup_tag: Optional[str] = None
+    amd_phase: Optional[str] = None
+    crt_status: Optional[str] = None
+    ifvg_active: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -156,6 +160,10 @@ class PaperTrade:
                 "optionSl": self.option_sl,
                 "optionTp": self.option_tp,
                 "lotSize": self.lot_size,
+                "setupTag": self.setup_tag,
+                "amdPhase": self.amd_phase,
+                "crtStatus": self.crt_status,
+                "ifvgActive": self.ifvg_active,
             }
         )
         return d
@@ -332,6 +340,130 @@ def detect_model11_mss_setup(
     return None
 
 
+def classify_amd_phase(bars: List[Candle]) -> tuple[str, Optional[float], Optional[float]]:
+    """Power of 3 (AMD): ACCUMULATION | MANIPULATION | DISTRIBUTION."""
+    if len(bars) < 8:
+        return "ACCUMULATION", None, None
+    opening = bars[: min(5, len(bars) - 3)]
+    range_high = max(b.high for b in opening)
+    range_low = min(b.low for b in opening)
+    span = max(1e-6, range_high - range_low)
+    recent = bars[-3:]
+    last = bars[-1]
+    last_body = abs(last.close - last.open)
+    last_range = max(1e-6, last.high - last.low)
+    if (last.close > range_high + 0.35 * span or last.close < range_low - 0.35 * span) and last_body >= 0.45 * last_range:
+        return "DISTRIBUTION", round(range_high, 2), round(range_low, 2)
+    if any(b.high > range_high for b in recent) or any(b.low < range_low for b in recent):
+        return "MANIPULATION", round(range_high, 2), round(range_low, 2)
+    return "ACCUMULATION", round(range_high, 2), round(range_low, 2)
+
+
+def detect_ifvg_setup(
+    symbol: str,
+    bars: List[Candle],
+    current_price: float,
+    kill_zone: str,
+) -> Optional[Dict[str, Any]]:
+    """IFVG: Prior 3-candle FVG invalidated by a full candle body close beyond the gap."""
+    if len(bars) < 5 or current_price <= 0:
+        return None
+    last = bars[-1]
+    is_bull_body = last.close > last.open
+    is_bear_body = last.close < last.open
+
+    for i in range(len(bars) - 2, 1, -1):
+        c1, c2, c3 = bars[i - 2], bars[i - 1], bars[i]
+        # Prior Bullish FVG [c1.high, c3.low] inverted by full bearish body close < c1.high
+        if c1.high < c3.low and c2.close > c2.open:
+            if is_bear_body and last.close < c1.high and last.open >= c1.high:
+                sl_price = round(last.high + (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+                res = _build_setup_result(
+                    symbol,
+                    "ICT IFVG (Body Inversion)",
+                    False,
+                    current_price,
+                    sl_price,
+                    bars,
+                    kill_zone,
+                    f"Prior Bullish FVG [{c1.high:.2f}, {c3.low:.2f}] inverted by full bearish body close {last.close:.2f}",
+                )
+                if res:
+                    res["setup_tag"] = "ICT_IFVG"
+                    res["ifvg_active"] = True
+                return res
+        # Prior Bearish FVG [c3.high, c1.low] inverted by full bullish body close > c1.low
+        if c1.low > c3.high and c2.close < c2.open:
+            if is_bull_body and last.close > c1.low and last.open <= c1.low:
+                sl_price = round(last.low - (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+                res = _build_setup_result(
+                    symbol,
+                    "ICT IFVG (Body Inversion)",
+                    True,
+                    current_price,
+                    sl_price,
+                    bars,
+                    kill_zone,
+                    f"Prior Bearish FVG [{c3.high:.2f}, {c1.low:.2f}] inverted by full bullish body close {last.close:.2f}",
+                )
+                if res:
+                    res["setup_tag"] = "ICT_IFVG"
+                    res["ifvg_active"] = True
+                return res
+    return None
+
+
+def detect_crt_setup(
+    symbol: str,
+    bars: List[Candle],
+    current_price: float,
+    kill_zone: str,
+) -> tuple[str, Optional[Dict[str, Any]]]:
+    """CRT (Candle Range Theory): Synthesizes HTF reference candle and detects sweep + close back inside."""
+    if len(bars) < 6 or current_price <= 0:
+        return "INSIDE_RANGE", None
+    ref_bars = bars[:-2]
+    crt_high = max(b.high for b in ref_bars[-6:])
+    crt_low = min(b.low for b in ref_bars[-6:])
+    prev, last = bars[-2], bars[-1]
+
+    if max(prev.high, last.high) > crt_high and crt_low <= last.close <= crt_high:
+        sl_price = round(max(prev.high, last.high) + (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+        res = _build_setup_result(
+            symbol,
+            "ICT CRT (Range Purge)",
+            False,
+            current_price,
+            sl_price,
+            bars,
+            kill_zone,
+            f"Purged CRT_HIGH {crt_high:.2f} -> closed back inside @ {last.close:.2f} targeting {crt_low:.2f}",
+        )
+        if res:
+            res["setup_tag"] = "ICT_CRT"
+            res["crt_status"] = "BEARISH_CRT_SWEEP"
+        return "BEARISH_CRT_SWEEP", res
+
+    if min(prev.low, last.low) < crt_low and crt_low <= last.close <= crt_high:
+        sl_price = round(min(prev.low, last.low) - (2.0 if symbol == "NIFTY50" else current_price * 0.0004), 2)
+        res = _build_setup_result(
+            symbol,
+            "ICT CRT (Range Purge)",
+            True,
+            current_price,
+            sl_price,
+            bars,
+            kill_zone,
+            f"Purged CRT_LOW {crt_low:.2f} -> closed back inside @ {last.close:.2f} targeting {crt_high:.2f}",
+        )
+        if res:
+            res["setup_tag"] = "ICT_CRT"
+            res["crt_status"] = "BULLISH_CRT_SWEEP"
+        return "BULLISH_CRT_SWEEP", res
+
+    return "INSIDE_RANGE", None
+
+
 def detect_ict_fvg_setup(
     symbol: str,
     candles_1m: List[Candle],
@@ -413,7 +545,21 @@ def detect_ict_fvg_setup(
             )
 
     # 4. ICT Model 11 (Sweep + MSS) without requiring FVG
-    return detect_model11_mss_setup(symbol, bars, current_price, kill_zone, prior_high, prior_low)
+    amd_phase, _, _ = classify_amd_phase(bars)
+    crt_status, crt_setup = detect_crt_setup(symbol, bars, current_price, kill_zone)
+    ifvg_setup = detect_ifvg_setup(symbol, bars, current_price, kill_zone)
+
+    chosen = (
+        ifvg_setup
+        or crt_setup
+        or detect_model11_mss_setup(symbol, bars, current_price, kill_zone, prior_high, prior_low)
+    )
+    if chosen:
+        chosen.setdefault("setup_tag", "ICT_AMD")
+        chosen["amd_phase"] = amd_phase
+        chosen.setdefault("crt_status", crt_status)
+        chosen.setdefault("ifvg_active", bool(ifvg_setup))
+    return chosen
 
 
 def resolve_telegram_chat_ids() -> List[str]:
@@ -561,7 +707,11 @@ class IctPaperEngine:
                     option_tp REAL,
                     lots INTEGER,
                     lot_size INTEGER,
-                    index_entry_price REAL
+                    index_entry_price REAL,
+                    setup_tag TEXT,
+                    amd_phase TEXT,
+                    crt_status TEXT,
+                    ifvg_active INTEGER
                 );
                 CREATE TABLE IF NOT EXISTS equity_history (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -584,6 +734,10 @@ class IctPaperEngine:
                 "lots INTEGER",
                 "lot_size INTEGER",
                 "index_entry_price REAL",
+                "setup_tag TEXT",
+                "amd_phase TEXT",
+                "crt_status TEXT",
+                "ifvg_active INTEGER",
             ):
                 try:
                     conn.execute(f"ALTER TABLE trades ADD COLUMN {col_def}")
@@ -643,6 +797,10 @@ class IctPaperEngine:
                     lots=int(r["lots"]) if r["lots"] is not None else None,
                     lot_size=int(r["lot_size"]) if r["lot_size"] is not None else None,
                     index_entry_price=float(r["index_entry_price"]) if r["index_entry_price"] is not None else None,
+                    setup_tag=r["setup_tag"] if "setup_tag" in r.keys() else None,
+                    amd_phase=r["amd_phase"] if "amd_phase" in r.keys() else None,
+                    crt_status=r["crt_status"] if "crt_status" in r.keys() else None,
+                    ifvg_active=bool(r["ifvg_active"]) if "ifvg_active" in r.keys() and r["ifvg_active"] is not None else False,
                 )
                 for r in trade_rows
             ]
@@ -682,8 +840,8 @@ class IctPaperEngine:
         with self._conn() as conn:
             conn.execute(
                 """
-                INSERT INTO trades (id, symbol, model, direction, entry_price, sl_price, initial_sl_price, tp_price, risk_pct, risk_amount, quantity, status, be_moved, exit_price, exit_reason, pnl, kill_zone, rationale, opened_at, closed_at, option_symbol, option_type, strike, delta, index_atr, index_sl_points, option_entry, option_sl, option_tp, lots, lot_size, index_entry_price)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO trades (id, symbol, model, direction, entry_price, sl_price, initial_sl_price, tp_price, risk_pct, risk_amount, quantity, status, be_moved, exit_price, exit_reason, pnl, kill_zone, rationale, opened_at, closed_at, option_symbol, option_type, strike, delta, index_atr, index_sl_points, option_entry, option_sl, option_tp, lots, lot_size, index_entry_price, setup_tag, amd_phase, crt_status, ifvg_active)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                   sl_price=excluded.sl_price,
                   option_sl=excluded.option_sl,
@@ -702,6 +860,7 @@ class IctPaperEngine:
                     t.option_symbol, t.option_type, t.strike, t.delta, t.index_atr,
                     t.index_sl_points, t.option_entry, t.option_sl, t.option_tp,
                     t.lots, t.lot_size, t.index_entry_price,
+                    t.setup_tag, t.amd_phase, t.crt_status, int(t.ifvg_active),
                 ),
             )
             self._save_account_locked(conn)
@@ -914,9 +1073,14 @@ class IctPaperEngine:
                                 lots=lots,
                                 lot_size=lot_size,
                                 index_entry_price=setup["entry_price"],
+                                setup_tag=setup.get("setup_tag"),
+                                amd_phase=setup.get("amd_phase"),
+                                crt_status=setup.get("crt_status"),
+                                ifvg_active=bool(setup.get("ifvg_active", False)),
                             )
+                            setup_label = f" [{trade.setup_tag}]" if trade.setup_tag else ""
                             alerts.append(
-                                f"⚡ <b>NEW ICT OPTION</b> [{trade.model}] {trade.option_symbol} ({lots}L={lots * lot_size}) @ ₹{opt_entry:.2f} | SL ₹{opt_sl:.2f} (Idx {setup['index_sl_points']}p, Δ{delta:.2f}) | TP ₹{opt_tp:.2f} | Risk {trade.risk_pct:.2f}%"
+                                f"⚡ <b>[ICT PAPER]{setup_label} NEW ICT OPTION</b> [{trade.model}] {trade.option_symbol} ({lots}L={lots * lot_size}) @ ₹{opt_entry:.2f} | SL ₹{opt_sl:.2f} (Idx {setup['index_sl_points']}p, Δ{delta:.2f}) | TP ₹{opt_tp:.2f} | Risk {trade.risk_pct:.2f}%"
                             )
                     else:
                         sl_dist = max(0.01, abs(setup["entry_price"] - setup["sl_price"]))
@@ -942,9 +1106,14 @@ class IctPaperEngine:
                             rationale=setup["rationale"],
                             opened_at=(now or now_ist()).isoformat(),
                             closed_at=None,
+                            setup_tag=setup.get("setup_tag"),
+                            amd_phase=setup.get("amd_phase"),
+                            crt_status=setup.get("crt_status"),
+                            ifvg_active=bool(setup.get("ifvg_active", False)),
                         )
+                        setup_label = f" [{trade.setup_tag}]" if trade.setup_tag else ""
                         alerts.append(
-                            f"⚡ <b>NEW ICT FVG</b> [{trade.model}] {trade.symbol} {trade.direction} @ {trade.entry_price:.2f} | SL {trade.sl_price:.2f} | TP {trade.tp_price:.2f} | Risk {trade.risk_pct:.2f}%"
+                            f"⚡ <b>[ICT PAPER]{setup_label} NEW ICT FVG</b> [{trade.model}] {trade.symbol} {trade.direction} @ {trade.entry_price:.2f} | SL {trade.sl_price:.2f} | TP {trade.tp_price:.2f} | Risk {trade.risk_pct:.2f}%"
                         )
 
                     if trade is not None:
@@ -966,12 +1135,21 @@ class IctPaperEngine:
             wins = sum(1 for t in closed if t.pnl > 0)
             losses = sum(1 for t in closed if t.pnl < 0)
             in_kz, kz_label = is_in_kill_zone(sym, dt)
+            bars_5m = self.candles_5m.get(sym, [])
+            bars_1m = self.candles_1m.get(sym, [])
+            active_bars = bars_5m if len(bars_5m) >= 8 else bars_1m
+            amd_phase, _, _ = classify_amd_phase(active_bars)
+            crt_status, _ = detect_crt_setup(sym, active_bars, self.prices.get(sym, 0.0), kz_label)
+            ifvg_active = detect_ifvg_setup(sym, active_bars, self.prices.get(sym, 0.0), kz_label) is not None
             per_asset[sym] = {
                 "symbol": sym,
                 "price": self.prices.get(sym, 0.0),
                 "feedStatus": self.feed_status.get(sym, "IDLE"),
                 "inKillZone": in_kz,
                 "killZoneLabel": kz_label,
+                "amdPhase": amd_phase,
+                "crtStatus": crt_status,
+                "ifvgActive": ifvg_active,
                 "openTrades": sum(1 for t in sym_trades if t.status == "OPEN"),
                 "closedTrades": len(closed),
                 "wins": wins,

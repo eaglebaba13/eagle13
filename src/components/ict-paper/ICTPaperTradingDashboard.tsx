@@ -33,6 +33,10 @@ export interface IctPaperTrade {
   readonly optionTp?: number | null;
   readonly lots?: number | null;
   readonly lotSize?: number | null;
+  readonly setupTag?: string | null;
+  readonly amdPhase?: string | null;
+  readonly crtStatus?: string | null;
+  readonly ifvgActive?: boolean;
 }
 
 export interface IctAssetMetric {
@@ -41,6 +45,9 @@ export interface IctAssetMetric {
   readonly feedStatus: string;
   readonly inKillZone: boolean;
   readonly killZoneLabel: string;
+  readonly amdPhase?: "ACCUMULATION" | "MANIPULATION" | "DISTRIBUTION" | string;
+  readonly crtStatus?: "BULLISH_CRT_SWEEP" | "BEARISH_CRT_SWEEP" | "INSIDE_RANGE" | string;
+  readonly ifvgActive?: boolean;
   readonly openTrades: number;
   readonly closedTrades: number;
   readonly wins: number;
@@ -166,10 +173,29 @@ export function ICTPaperTradingDashboard({
     const all = state?.trades ?? [];
     return all.filter((t) => {
       if (assetFilter !== "ALL" && t.symbol !== assetFilter) return false;
-      if (modelFilter !== "ALL" && !t.model.includes(modelFilter)) return false;
+      if (modelFilter !== "ALL") {
+        const matchesModel = t.model.includes(modelFilter);
+        const matchesTag =
+          (modelFilter === "IFVG" && t.setupTag === "ICT_IFVG") ||
+          (modelFilter === "CRT" && t.setupTag === "ICT_CRT") ||
+          (modelFilter === "AMD" && t.setupTag === "ICT_AMD");
+        if (!matchesModel && !matchesTag) return false;
+      }
       return true;
     });
   }, [state?.trades, assetFilter, modelFilter]);
+
+  const setupTagBreakdown = useMemo(() => {
+    const all = state?.trades ?? [];
+    return (["ICT_IFVG", "ICT_CRT", "ICT_AMD"] as const).map((tag) => {
+      const tagged = all.filter((t) => t.setupTag === tag);
+      const closed = tagged.filter((t) => t.status === "CLOSED");
+      const wins = closed.filter((t) => t.pnl > 0).length;
+      const winRate = closed.length > 0 ? (wins / closed.length) * 100 : 0;
+      const netPnl = closed.reduce((acc, t) => acc + t.pnl, 0);
+      return { tag, total: tagged.length, closed: closed.length, winRate, netPnl };
+    });
+  }, [state?.trades]);
 
   return (
     <div className="space-y-4 font-mono text-xs text-zinc-200 tabular-nums">
@@ -268,6 +294,33 @@ export function ICTPaperTradingDashboard({
                 <span className="text-[10px] text-zinc-400">{m?.feedStatus ?? "CONNECTING"}</span>
               </div>
               <div className="text-[10px] text-zinc-500 truncate">{m?.killZoneLabel ?? "—"}</div>
+              <div className="flex flex-wrap items-center gap-1 pt-1">
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                    m?.amdPhase === "DISTRIBUTION"
+                      ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                      : m?.amdPhase === "MANIPULATION"
+                        ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
+                        : "bg-[#090c10] text-zinc-400 border-white/10"
+                  }`}
+                >
+                  AMD: {m?.amdPhase ?? "ACCUMULATION"}
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                    m?.crtStatus && m.crtStatus !== "INSIDE_RANGE"
+                      ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/35"
+                      : "bg-[#090c10] text-zinc-500 border-white/10"
+                  }`}
+                >
+                  CRT: {m?.crtStatus ?? "INSIDE_RANGE"}
+                </span>
+                {m?.ifvgActive && (
+                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold border bg-purple-500/15 text-purple-300 border-purple-500/35">
+                    IFVG TRIGGER
+                  </span>
+                )}
+              </div>
               <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/5 text-[10px]">
                 <div>
                   <span className="text-zinc-500 block">OPEN / CLOSED</span>
@@ -316,6 +369,33 @@ export function ICTPaperTradingDashboard({
         )}
       </div>
 
+      {/* Setup Tag Post-Mortem Breakdown */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        {setupTagBreakdown.map((item) => (
+          <div
+            key={item.tag}
+            className="p-3 rounded-xl bg-[#11161f] border border-white/10 flex items-center justify-between"
+          >
+            <div>
+              <span className="text-[10px] font-bold text-cyan-300">{item.tag}</span>
+              <div className="text-[10px] text-zinc-500 mt-0.5">
+                {item.total} trades ({item.closed} closed)
+              </div>
+            </div>
+            <div className="text-right">
+              <div className="text-xs font-bold text-zinc-200">{fmtNum(item.winRate, 1)}% WR</div>
+              <div
+                className={`text-[11px] font-bold ${
+                  item.netPnl >= 0 ? "text-emerald-300" : "text-rose-300"
+                }`}
+              >
+                {fmtNum(item.netPnl)}
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
       {/* Trade Journal */}
       <div className="rounded-xl bg-[#11161f] border border-white/10 overflow-hidden">
         <div className="p-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
@@ -324,7 +404,7 @@ export function ICTPaperTradingDashboard({
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1">
-              {["ALL", "Model 11", "Model 12", "Model 13", "Silver Bullet", "Unicorn"].map((mdl) => (
+              {["ALL", "Model 11", "Model 12", "Model 13", "Silver Bullet", "Unicorn", "IFVG", "CRT", "AMD"].map((mdl) => (
                 <button
                   key={mdl}
                   type="button"
@@ -395,6 +475,11 @@ export function ICTPaperTradingDashboard({
                         {t.optionType ?? t.direction}
                       </span>{" "}
                       <span className="text-zinc-500">· {t.model}</span>
+                      {t.setupTag && (
+                        <span className="ml-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold border bg-[#141b26] text-cyan-300 border-cyan-500/30">
+                          {t.setupTag}
+                        </span>
+                      )}
                     </td>
                     <td className="px-3 py-2">{fmtNum(t.entry_price)}</td>
                     <td className="px-3 py-2">
