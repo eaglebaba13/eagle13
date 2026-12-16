@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ExternalLink, RefreshCw, Search } from "lucide-react";
+import { Bell, BellOff, ExternalLink, RefreshCw, Search, Smartphone } from "lucide-react";
 import { NavMenuTrigger } from "@/components/navigation/NavMenuTrigger";
+import { WhatsAppBridgeModal } from "@/components/notifications/WhatsAppBridgeModal";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import {
   filterScreenerResults,
@@ -54,19 +55,21 @@ function IntradayReversalScreenerPage() {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [visibleCount, setVisibleCount] = useState<number>(50);
   const [autoRefreshSec, setAutoRefreshSec] = useState<0 | 15 | 30>(30);
+  const [alertsEnabled, setAlertsEnabled] = useState<boolean>(true);
+  const [waModalOpen, setWaModalOpen] = useState<boolean>(false);
 
   const loadSnapshot = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const data = await fetchIntradayReversalScreener();
+      const data = await fetchIntradayReversalScreener({ data: { alertsEnabled } });
       setSnapshot(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to refresh screener feed");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [alertsEnabled]);
 
   useEffect(() => {
     void loadSnapshot();
@@ -184,6 +187,42 @@ function IntradayReversalScreenerPage() {
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              onClick={() => setAlertsEnabled((prev) => !prev)}
+              className={`px-2.5 py-1 rounded border font-bold flex items-center gap-1.5 cursor-pointer ${
+                alertsEnabled
+                  ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                  : "bg-[#141b26] border-white/10 text-zinc-400"
+              }`}
+              title={
+                snapshot?.alertStatus?.lastDispatchedAtIst
+                  ? `Last alert: ${snapshot.alertStatus.lastAlertLabel} @ ${fmtIstTime(snapshot.alertStatus.lastDispatchedAtIst)}`
+                  : "Auto-send Telegram & WhatsApp alerts on 1m EMA (5/15/50) confirmation"
+              }
+            >
+              {alertsEnabled ? (
+                <Bell className="w-3.5 h-3.5" />
+              ) : (
+                <BellOff className="w-3.5 h-3.5" />
+              )}
+              Alerts: {alertsEnabled ? "ON" : "OFF"}
+              {snapshot?.alertStatus?.lastDispatchedAtIst && (
+                <span className="text-[10px] text-zinc-300 font-normal">
+                  ({snapshot.alertStatus.lastAlertLabel})
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setWaModalOpen(true)}
+              className="px-2.5 py-1 rounded bg-[#141b26] border border-white/10 hover:border-emerald-500/40 text-zinc-200 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Smartphone className="w-3.5 h-3.5 text-emerald-400" />
+              WhatsApp Bridge
+            </button>
 
             <button
               type="button"
@@ -451,6 +490,11 @@ function IntradayReversalScreenerPage() {
           )}
         </div>
       </main>
+
+      <WhatsAppBridgeModal
+        open={waModalOpen}
+        onClose={() => setWaModalOpen(false)}
+      />
     </div>
   );
 }

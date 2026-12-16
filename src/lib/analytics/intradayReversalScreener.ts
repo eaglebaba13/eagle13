@@ -95,10 +95,18 @@ export interface ScreenerScanResult {
   readonly candleTimeIso: string | null;
 }
 
+export interface ScreenerAlertStatus {
+  readonly enabled: boolean;
+  readonly lastDispatchedAtIst: string | null;
+  readonly lastAlertLabel: string | null;
+  readonly totalDispatched: number;
+}
+
 export interface ScreenerSnapshot {
   readonly title: string;
   readonly generatedAtIst: string;
   readonly results: readonly ScreenerScanResult[];
+  readonly alertStatus?: ScreenerAlertStatus;
 }
 
 export function round2(val: number): number {
@@ -399,6 +407,62 @@ export function sortScreenerResultsSignalsFirst(
     if (rankDiff !== 0) return rankDiff;
     return a.symbol.localeCompare(b.symbol);
   });
+}
+
+export const SCREENER_ALERT_COOLDOWN_MS = 15 * 60 * 1000;
+
+export function isScreenerAlertEligible(item: ScreenerScanResult): boolean {
+  return item.emaStatus === "CONFIRMED_BUY" || item.emaStatus === "CONFIRMED_SELL";
+}
+
+export function getScreenerAlertKey(item: ScreenerScanResult): string {
+  const dir = item.emaStatus === "CONFIRMED_BUY" ? "BULLISH" : "BEARISH";
+  return `${item.symbol}:${dir}`;
+}
+
+export function shouldDispatchScreenerAlert(
+  cooldownMap: ReadonlyMap<string, number>,
+  item: ScreenerScanResult,
+  nowMs: number = Date.now(),
+  cooldownMs: number = SCREENER_ALERT_COOLDOWN_MS,
+): boolean {
+  if (!isScreenerAlertEligible(item)) return false;
+  const key = getScreenerAlertKey(item);
+  const lastSent = cooldownMap.get(key);
+  if (lastSent !== undefined && nowMs - lastSent < cooldownMs) {
+    return false;
+  }
+  return true;
+}
+
+export function markScreenerAlertDispatched(
+  cooldownMap: Map<string, number>,
+  item: ScreenerScanResult,
+  nowMs: number = Date.now(),
+): void {
+  cooldownMap.set(getScreenerAlertKey(item), nowMs);
+}
+
+export function formatScreenerConfirmedAlert(
+  item: ScreenerScanResult,
+  timestampIst: string,
+): string {
+  const dir = item.emaStatus === "CONFIRMED_BUY" ? "BULLISH" : "BEARISH";
+  const ltp = item.ltp !== null ? item.ltp.toFixed(2) : "—";
+  const rsi = item.rsi14 !== null ? item.rsi14.toFixed(2) : "—";
+  const stoch = item.stochK !== null ? item.stochK.toFixed(2) : "—";
+  const wr = item.williamsR14 !== null ? item.williamsR14.toFixed(2) : "—";
+  const sl = item.suggestedSl !== null ? item.suggestedSl.toFixed(2) : "—";
+  const slDist = item.slDistance !== null ? item.slDistance.toFixed(2) : "—";
+
+  return [
+    `[SCREENER 1M CONFIRMED] ${item.symbol} (${item.bucket})`,
+    `Direction: ${dir} (${item.emaStatus})`,
+    `LTP: ${ltp}`,
+    `5m RSI: ${rsi} | Stoch: ${stoch} | %R: ${wr}`,
+    `Suggested Structural SL: ${sl} (Dist: ${slDist})`,
+    `Time: ${timestampIst}`,
+  ].join("\n");
 }
 
 export function filterScreenerResults(

@@ -128,19 +128,30 @@ const EXTENDED_NSE_FNO_SYMBOLS: readonly [string, string][] = [
   ["YESBANK", "Yes Bank"],
 ];
 
+const SYMBOL_NORMALIZATION_MAP: Readonly<Record<string, { symbol: string; displayName?: string }>> = {
+  AMARAJABAT: { symbol: "ARE&M", displayName: "Amara Raja Energy" },
+  "L&TFH": { symbol: "LTF", displayName: "L&T Finance" },
+  MPHTASIS: { symbol: "MPHASIS", displayName: "Mphasis" },
+  PEL: { symbol: "PIRAMALFIN", displayName: "Piramal Finance" },
+  TATAMOTORS: { symbol: "TMPV", displayName: "Tata Motors (TMPV)" },
+  ZOMATO: { symbol: "ETERNAL", displayName: "Eternal (Zomato)" },
+};
+
 function buildNseFnOUniverse(): readonly NseFnOEquity[] {
   const seen = new Set<string>();
   const list: NseFnOEquity[] = [];
 
   for (const inst of UNIVERSAL_INSTRUMENTS) {
     if (inst.category !== "FO_EQUITY") continue;
-    const sym = inst.symbol.trim().toUpperCase();
-    // Skip legacy alias if LTF is used, or keep clean Yahoo mapping
+    const rawSym = inst.symbol.trim().toUpperCase();
+    const mapped = SYMBOL_NORMALIZATION_MAP[rawSym];
+    const sym = mapped ? mapped.symbol : rawSym;
+    const displayName = mapped?.displayName ?? inst.name;
     if (!sym || seen.has(sym)) continue;
     seen.add(sym);
     list.push({
       symbol: sym,
-      displayName: inst.name,
+      displayName,
       yahooSymbol: `${sym}.NS`,
     });
   }

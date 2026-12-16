@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  SCREENER_ALERT_COOLDOWN_MS,
   SCREENER_WATCHLIST,
   computeEma,
   computeRsi,
@@ -9,6 +10,10 @@ import {
   computeWilliamsR,
   evaluateIntradayReversal,
   filterScreenerResults,
+  formatScreenerConfirmedAlert,
+  isScreenerAlertEligible,
+  markScreenerAlertDispatched,
+  shouldDispatchScreenerAlert,
   shouldFetch1mForScreenerCandidate,
   sortScreenerResultsSignalsFirst,
   type ScreenerCandle,
@@ -340,6 +345,53 @@ describe("EagleBABA Multi-Asset Intraday Reversal Screener", () => {
 
     const sorted = sortScreenerResultsSignalsFirst([unavailableRow, liveRow]);
     expect(sorted.map((r) => r.symbol)).toEqual(["RELIANCE", "NIFTY50"]);
+  });
+
+  it("triggers alerts ONLY on CONFIRMED_BUY/CONFIRMED_SELL with 15-minute cooldown deduplication", () => {
+    const niftySpec = SCREENER_WATCHLIST.find((s) => s.symbol === "NIFTY50")!;
+    const btcSpec = SCREENER_WATCHLIST.find((s) => s.symbol === "BTCUSDT")!;
+
+    const confirmedBuy = evaluateIntradayReversal({
+      spec: niftySpec,
+      candles5m: buildDowntrendCandles(25, 24500, true),
+      candles1m: build1mTrendingCandles(60, "UP"),
+      marketStatus: "LIVE",
+    });
+    const watchOnly = evaluateIntradayReversal({
+      spec: btcSpec,
+      candles5m: buildDowntrendCandles(25, 95000, true),
+      candles1m: build1mTrendingCandles(60, "DOWN"),
+      marketStatus: "LIVE",
+    });
+    const neutral = evaluateIntradayReversal({
+      spec: btcSpec,
+      candles5m: buildDowntrendCandles(25, 95000, false),
+      candles1m: build1mTrendingCandles(60, "UP"),
+      marketStatus: "LIVE",
+    });
+
+    expect(isScreenerAlertEligible(confirmedBuy)).toBe(true);
+    expect(isScreenerAlertEligible(watchOnly)).toBe(false);
+    expect(isScreenerAlertEligible(neutral)).toBe(false);
+
+    const cooldown = new Map<string, number>();
+    const t0 = 1_765_000_000_000;
+    expect(shouldDispatchScreenerAlert(cooldown, confirmedBuy, t0)).toBe(true);
+    expect(shouldDispatchScreenerAlert(cooldown, watchOnly, t0)).toBe(false);
+    expect(shouldDispatchScreenerAlert(cooldown, neutral, t0)).toBe(false);
+
+    markScreenerAlertDispatched(cooldown, confirmedBuy, t0);
+    // Within 15-minute cooldown: suppressed
+    expect(shouldDispatchScreenerAlert(cooldown, confirmedBuy, t0 + 5 * 60_000)).toBe(false);
+    // After 15-minute cooldown: eligible again
+    expect(
+      shouldDispatchScreenerAlert(cooldown, confirmedBuy, t0 + SCREENER_ALERT_COOLDOWN_MS + 1000),
+    ).toBe(true);
+
+    const msg = formatScreenerConfirmedAlert(confirmedBuy, "2026-12-16T12:20:00+05:30");
+    expect(msg).toContain("[SCREENER 1M CONFIRMED]");
+    expect(msg).toContain("NIFTY50");
+    expect(msg).toContain("BULLISH");
   });
 
   it("contains zero external creator or third-party scanner branding", () => {

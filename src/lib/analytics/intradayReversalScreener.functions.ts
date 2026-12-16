@@ -4,8 +4,13 @@ import { cached } from "@/lib/server-cache";
 import {
   SCREENER_WATCHLIST,
   evaluateIntradayReversal,
+  formatScreenerConfirmedAlert,
+  getScreenerAlertKey,
+  markScreenerAlertDispatched,
+  shouldDispatchScreenerAlert,
   shouldFetch1mForScreenerCandidate,
   sortScreenerResultsSignalsFirst,
+  type ScreenerAlertStatus,
   type ScreenerCandle,
   type ScreenerInstrumentSpec,
   type ScreenerScanResult,
@@ -34,12 +39,22 @@ const UPSTOX_INDEX_KEYS: Readonly<Record<string, string>> = {
 
 const UPSTOX_EQUITY_KEYS = upstoxEquityKeysRaw as Readonly<Record<string, string>>;
 
+const UPSTOX_EQUITY_KEY_OVERRIDES: Readonly<Record<string, string>> = {
+  GUJGASLTD: "NSE_EQ|INE844O01030",
+  ICICIPRULI: "NSE_EQ|INE726G01019",
+  LTIM: "NSE_EQ|INE214T01019",
+};
+
 type LastKnownGoodEntry = {
   result: ScreenerScanResult;
   cachedAtMs: number;
 };
 
 const lastKnownGoodBySymbol = new Map<string, LastKnownGoodEntry>();
+const alertCooldownBySymbolDir = new Map<string, number>();
+let lastAlertDispatchedAtIst: string | null = null;
+let lastAlertLabel: string | null = null;
+let totalAlertsDispatched = 0;
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -58,7 +73,7 @@ function getUpstoxInstrumentKey(spec: ScreenerInstrumentSpec): string | null {
     return UPSTOX_INDEX_KEYS[spec.symbol] ?? null;
   }
   if (spec.bucket === "F&O") {
-    return UPSTOX_EQUITY_KEYS[spec.symbol] ?? null;
+    return UPSTOX_EQUITY_KEYS[spec.symbol] ?? UPSTOX_EQUITY_KEY_OVERRIDES[spec.symbol] ?? null;
   }
   return null;
 }
@@ -371,9 +386,115 @@ async function mapWithThrottledConcurrency<T, R>(
   return results;
 }
 
-export const fetchIntradayReversalScreener = createServerFn({ method: "GET" }).handler(
-  async (): Promise<ScreenerSnapshot> => {
-    return cached(
+function resolveTelegramChatIds(): string[] {
+  const sources = [
+    process.env.TELEGRAM_CHAT_ID ?? "",
+    process.env.TELEGRAM_BROADCAST_CHAT_ID ?? "",
+    process.env.TELEGRAM_CHAT_IDS ?? "",
+  ];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const src of sources) {
+    for (const part of src.split(",")) {
+      const cid = part.trim();
+      if (cid && !seen.has(cid)) {
+        seen.add(cid);
+        out.push(cid);
+      }
+    }
+  }
+  return out;
+}
+
+async function sendTelegramAlert(text: string): Promise<void> {
+  const enabled = (process.env.TELEGRAM_ENABLED ?? "true").toLowerCase() !== "false";
+  const token = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
+  const chatIds = resolveTelegramChatIds();
+  if (!enabled || !token || chatIds.length === 0) return;
+
+  const url = `https://api.telegram.org/bot${token}/sendMessage`;
+  for (const chatId of chatIds) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        await fetch(url, {
+          method: "POST",
+          signal: controller.signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat_id: chatId, text }),
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      // isolated per-chat failure
+    }
+  }
+}
+
+async function sendWhatsAppAlert(text: string): Promise<void> {
+  const enabled = (process.env.WHATSAPP_GROUP_ENABLED ?? "false").toLowerCase();
+  if (enabled !== "1" && enabled !== "true" && enabled !== "yes") return;
+  const webhookUrl = (
+    process.env.WHATSAPP_GROUP_WEBHOOK_URL ||
+    "http://eaglebaba-whatsapp-bridge:3105/send-group"
+  ).trim();
+  const groupJid = (
+    process.env.WHATSAPP_GROUP_JID ||
+    "120363334827895116@g.us"
+  ).trim();
+  if (!webhookUrl || !groupJid) return;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    await fetch(webhookUrl, {
+      method: "POST",
+      signal: controller.signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ groupJid, message: text }),
+    });
+  } catch {
+    // fault-isolated WhatsApp delivery
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function dispatchScreenerConfirmedAlerts(
+  results: readonly ScreenerScanResult[],
+  alertsEnabled: boolean,
+  istIso: string,
+): Promise<ScreenerAlertStatus> {
+  if (alertsEnabled) {
+    const nowMs = Date.now();
+    for (const item of results) {
+      if (!shouldDispatchScreenerAlert(alertCooldownBySymbolDir, item, nowMs)) {
+        continue;
+      }
+      markScreenerAlertDispatched(alertCooldownBySymbolDir, item, nowMs);
+      const text = formatScreenerConfirmedAlert(item, istIso);
+      await Promise.allSettled([sendTelegramAlert(text), sendWhatsAppAlert(text)]);
+      lastAlertDispatchedAtIst = istIso;
+      lastAlertLabel = getScreenerAlertKey(item);
+      totalAlertsDispatched += 1;
+    }
+  }
+  return {
+    enabled: alertsEnabled,
+    lastDispatchedAtIst: lastAlertDispatchedAtIst,
+    lastAlertLabel,
+    totalDispatched: totalAlertsDispatched,
+  };
+}
+
+export const fetchIntradayReversalScreener = createServerFn({ method: "GET" })
+  .validator((input: { alertsEnabled?: boolean } | undefined) => ({
+    alertsEnabled: input?.alertsEnabled !== false,
+  }))
+  .handler(async ({ data }): Promise<ScreenerSnapshot> => {
+    const snapshot = await cached(
       "eaglebaba:intraday-reversal-screener:v3",
       async () => {
         const upstoxToken = getUpstoxToken();
@@ -409,5 +530,14 @@ export const fetchIntradayReversalScreener = createServerFn({ method: "GET" }).h
       },
       { ttlMs: 30_000, swrMs: 120_000 },
     );
-  },
-);
+
+    const alertStatus = await dispatchScreenerConfirmedAlerts(
+      snapshot.results,
+      data.alertsEnabled,
+      snapshot.generatedAtIst,
+    );
+    return {
+      ...snapshot,
+      alertStatus,
+    };
+  });
