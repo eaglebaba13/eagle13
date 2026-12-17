@@ -6,6 +6,7 @@ import {
   evaluateIntradayReversal,
   formatScreenerConfirmedAlert,
   getScreenerAlertKey,
+  isScreenerPaperSyncEligible,
   markScreenerAlertDispatched,
   reconcileScreenerLatch,
   shouldDispatchScreenerAlert,
@@ -363,23 +364,26 @@ async function scanInstrument(
 
   if (result.closedEvent) {
     const ev = result.closedEvent;
-    await syncScreenerTradeToPaperDesk({
-      tradeId: ev.tradeId,
-      symbol: ev.symbol,
-      bucket: ev.bucket,
-      direction: ev.direction,
-      entryPrice: ev.entryPrice,
-      slPrice: ev.sl,
-      initialSlPrice: ev.sl,
-      tp1Price: ev.tp1,
-      tp2Price: ev.tp2,
-      status: "CLOSED",
-      beMoved: ev.beMoved,
-      exitPrice: ev.exitPrice,
-      exitReason: ev.exitReason,
-      closedAt: new Date(nowMs).toISOString(),
-      trailMode: "1M_EMA_5_15",
-    });
+    const blockedFoSymbols = await getBlockedFoSymbols();
+    if (isScreenerPaperSyncEligible(ev.symbol, ev.bucket, blockedFoSymbols)) {
+      await syncScreenerTradeToPaperDesk({
+        tradeId: ev.tradeId,
+        symbol: ev.symbol,
+        bucket: ev.bucket,
+        direction: ev.direction,
+        entryPrice: ev.entryPrice,
+        slPrice: ev.sl,
+        initialSlPrice: ev.sl,
+        tp1Price: ev.tp1,
+        tp2Price: ev.tp2,
+        status: "CLOSED",
+        beMoved: ev.beMoved,
+        exitPrice: ev.exitPrice,
+        exitReason: ev.exitReason,
+        closedAt: new Date(nowMs).toISOString(),
+        trailMode: "1M_EMA_5_15",
+      });
+    }
   }
 
   if (result.ltp !== null && result.rsi14 !== null) {
@@ -438,36 +442,76 @@ function resolveTelegramChatIds(): string[] {
   return out;
 }
 
-async function sendTelegramAlert(text: string): Promise<void> {
+async function getBlockedFoSymbols(): Promise<Set<string>> {
+  const blocked = new Set<string>();
+  try {
+    const [{ getFoBanTrackerReport }, { isFoAlertEligible }] = await Promise.all([
+      import("@/lib/market-data/fo-ban-tracker.server"),
+      import("@/lib/smart-alerts/ban-filter"),
+    ]);
+    const report = await getFoBanTrackerReport(false);
+    for (const sec of report.inBan) blocked.add(sec.symbol.toUpperCase());
+    for (const sec of report.upcomingBan) blocked.add(sec.symbol.toUpperCase());
+    for (const [sym, entry] of Object.entries(report.allMap)) {
+      if (!isFoAlertEligible(entry.status) || entry.mwplPercent >= 80) {
+        blocked.add(sym.toUpperCase());
+      }
+    }
+  } catch (err) {
+    console.warn("[screener-fo-ban] tracker lookup skipped:", err instanceof Error ? err.message : String(err));
+  }
+  return blocked;
+}
+
+async function sendTelegramAlert(text: string): Promise<boolean> {
   const enabled = (process.env.TELEGRAM_ENABLED ?? "true").toLowerCase() !== "false";
   const token = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
   const chatIds = resolveTelegramChatIds();
-  if (!enabled || !token || chatIds.length === 0) return;
+  if (!enabled || !token || chatIds.length === 0) {
+    console.warn("[screener-telegram] skipped: missing config or disabled", {
+      enabled,
+      hasToken: Boolean(token),
+      chatCount: chatIds.length,
+    });
+    return false;
+  }
 
+  let anyDelivered = false;
   const url = `https://api.telegram.org/bot${token}/sendMessage`;
   for (const chatId of chatIds) {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
       try {
-        await fetch(url, {
+        const res = await fetch(url, {
           method: "POST",
           signal: controller.signal,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ chat_id: chatId, text }),
         });
+        if (res.ok) {
+          anyDelivered = true;
+        } else {
+          console.error(`[screener-telegram] HTTP ${res.status} for chat ${chatId}`);
+        }
       } finally {
         clearTimeout(timer);
       }
-    } catch {
-      // isolated per-chat failure
+    } catch (err) {
+      console.error(
+        `[screener-telegram] dispatch error for chat ${chatId}:`,
+        err instanceof Error ? err.message : String(err),
+      );
     }
   }
+  return anyDelivered;
 }
 
-async function sendWhatsAppAlert(text: string): Promise<void> {
+async function sendWhatsAppAlert(text: string): Promise<boolean> {
   const enabled = (process.env.WHATSAPP_GROUP_ENABLED ?? "false").toLowerCase();
-  if (enabled !== "1" && enabled !== "true" && enabled !== "yes") return;
+  if (enabled !== "1" && enabled !== "true" && enabled !== "yes") {
+    return false;
+  }
   const webhookUrl = (
     process.env.WHATSAPP_GROUP_WEBHOOK_URL ||
     "http://eaglebaba-whatsapp-bridge:3105/send-group"
@@ -476,19 +520,31 @@ async function sendWhatsAppAlert(text: string): Promise<void> {
     process.env.WHATSAPP_GROUP_JID ||
     "120363334827895116@g.us"
   ).trim();
-  if (!webhookUrl || !groupJid) return;
+  if (!webhookUrl || !groupJid) {
+    console.warn("[screener-whatsapp] skipped: missing webhook URL or group JID");
+    return false;
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    await fetch(webhookUrl, {
+    const res = await fetch(webhookUrl, {
       method: "POST",
       signal: controller.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ groupJid, message: text }),
     });
-  } catch {
-    // fault-isolated WhatsApp delivery
+    if (!res.ok) {
+      console.error(`[screener-whatsapp] HTTP ${res.status}`);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.error(
+      "[screener-whatsapp] dispatch error:",
+      err instanceof Error ? err.message : String(err),
+    );
+    return false;
   } finally {
     clearTimeout(timer);
   }
@@ -505,12 +561,17 @@ async function dispatchScreenerConfirmedAlerts(
       if (!shouldDispatchScreenerAlert(alertCooldownBySymbolDir, item, nowMs)) {
         continue;
       }
-      markScreenerAlertDispatched(alertCooldownBySymbolDir, item, nowMs);
       const text = formatScreenerConfirmedAlert(item, istIso);
-      await Promise.allSettled([sendTelegramAlert(text), sendWhatsAppAlert(text)]);
-      lastAlertDispatchedAtIst = istIso;
-      lastAlertLabel = getScreenerAlertKey(item);
-      totalAlertsDispatched += 1;
+      const [tgOk, waOk] = await Promise.all([
+        sendTelegramAlert(text),
+        sendWhatsAppAlert(text),
+      ]);
+      if (tgOk || waOk) {
+        markScreenerAlertDispatched(alertCooldownBySymbolDir, item, nowMs);
+        lastAlertDispatchedAtIst = istIso;
+        lastAlertLabel = getScreenerAlertKey(item);
+        totalAlertsDispatched += 1;
+      }
     }
   }
   return {
@@ -564,10 +625,14 @@ async function syncScreenerTradeToPaperDesk(payload: Record<string, unknown>): P
 async function syncActiveScreenerTradesToPaperDesk(
   results: readonly ScreenerScanResult[],
 ): Promise<void> {
+  const blockedFoSymbols = await getBlockedFoSymbols();
   for (const row of results) {
     const isConfirmed =
       row.emaStatus === "CONFIRMED_BUY" || row.emaStatus === "CONFIRMED_SELL";
     if (!isConfirmed || !row.tradeId || row.entryPrice == null) continue;
+    if (!isScreenerPaperSyncEligible(row.symbol, row.bucket, blockedFoSymbols)) {
+      continue;
+    }
     await syncScreenerTradeToPaperDesk({
       tradeId: row.tradeId,
       symbol: row.symbol,

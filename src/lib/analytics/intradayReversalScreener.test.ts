@@ -14,6 +14,7 @@ import {
   filterScreenerResults,
   formatScreenerConfirmedAlert,
   isScreenerAlertEligible,
+  isScreenerPaperSyncEligible,
   markScreenerAlertDispatched,
   reconcileScreenerLatch,
   shouldDispatchScreenerAlert,
@@ -563,6 +564,17 @@ describe("EagleBABA Multi-Asset Intraday Reversal Screener", () => {
     const expired = reconcileScreenerLatch(regExp, cooledNeutral, t0 + SCREENER_LATCH_TTL_MS + 1000);
     expect(expired.isLatched).toBe(false);
     expect(expired.lifecycleStage).toBe("IDLE");
+  });
+
+  it("blocks raw INDEX symbols and F&O ban / upcoming-in-ban stocks from SCREENER_1M paper trade sync", () => {
+    const blockedFo = new Set(["SAIL", "KAYNES"]);
+    expect(isScreenerPaperSyncEligible("SENSEX", "INDEX", blockedFo)).toBe(false);
+    expect(isScreenerPaperSyncEligible("NIFTY50", "INDEX", blockedFo)).toBe(false);
+    expect(isScreenerPaperSyncEligible("SENSEX", "F&O", blockedFo)).toBe(false);
+    expect(isScreenerPaperSyncEligible("SAIL", "F&O", blockedFo)).toBe(false);
+    expect(isScreenerPaperSyncEligible("KAYNES", "F&O", blockedFo)).toBe(false);
+    expect(isScreenerPaperSyncEligible("CESC", "F&O", blockedFo)).toBe(true);
+    expect(isScreenerPaperSyncEligible("RELIANCE", "F&O", blockedFo)).toBe(true);
   });
 
   it("contains zero external creator or third-party scanner branding", () => {

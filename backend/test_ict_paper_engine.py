@@ -788,6 +788,92 @@ class IctPaperEngineTests(unittest.TestCase):
 
             asyncio.run(run_cd())
 
+    def test_screener_sync_blocks_raw_index_sizes_risk_charges_and_dispatches_alerts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "ict_scr_hardened.db")
+            eng = IctPaperEngine(db_path=db, initial_balance=100_000.0)
+            tg_sent: list[str] = []
+            wa_sent: list[str] = []
+
+            async def fake_tg(msg: str) -> None:
+                tg_sent.append(msg)
+
+            async def fake_wa(msg: str) -> None:
+                wa_sent.append(msg)
+
+            async def scenario():
+                with patch.object(eng.notifier, "send", side_effect=fake_tg), patch.object(
+                    eng.whatsapp_notifier, "send", side_effect=fake_wa
+                ):
+                    # 1. Raw INDEX spot trade (SENSEX) must be blocked
+                    blocked = await eng.sync_screener_trade(
+                        {
+                            "tradeId": "scr1m-SENSEX-L-1",
+                            "symbol": "SENSEX",
+                            "bucket": "INDEX",
+                            "direction": "BULLISH_REVERSAL",
+                            "entryPrice": 83226.98,
+                            "slPrice": 83100.0,
+                            "tp1Price": 83417.0,
+                            "tp2Price": 83544.0,
+                            "status": "OPEN",
+                        }
+                    )
+                    self.assertFalse(blocked["ok"])
+                    self.assertTrue(blocked["skipped"])
+                    self.assertEqual(blocked["reason"], "RAW_INDEX_SPOT_BLOCKED")
+                    self.assertEqual(len(eng.get_state()["trades"]), 0)
+
+                    # 2. Eligible F&O stock opens with risk_pct > 0, sized qty, Indian F&O charges, and 1x alert dispatch
+                    opened = await eng.sync_screener_trade(
+                        {
+                            "tradeId": "scr1m-CESC-S-900",
+                            "symbol": "CESC",
+                            "bucket": "F&O",
+                            "direction": "BEARISH_REVERSAL",
+                            "entryPrice": 127.4,
+                            "slPrice": 128.4,
+                            "tp1Price": 125.9,
+                            "tp2Price": 124.9,
+                            "status": "OPEN",
+                            "livePrice": 127.0,
+                        }
+                    )
+                    self.assertTrue(opened["ok"])
+                    tr = opened["trade"]
+                    self.assertEqual(tr["risk_pct"], 1.0)
+                    self.assertGreater(tr["quantity"], 1.0)
+                    self.assertGreater(tr["estimatedCharges"], 0.0)
+                    self.assertIn("Indian F&O/equity charges", tr["chargesLabel"])
+                    self.assertAlmostEqual(
+                        tr["netPnl"],
+                        round(tr["grossPnl"] - tr["estimatedCharges"], 2),
+                        places=2,
+                    )
+                    self.assertEqual(len(tg_sent), 1)
+                    self.assertEqual(len(wa_sent), 1)
+                    self.assertIn("[SCREENER 1M PAPER]", tg_sent[0])
+
+                    # Subsequent OPEN livePrice update does not duplicate alert
+                    await eng.sync_screener_trade(
+                        {
+                            "tradeId": "scr1m-CESC-S-900",
+                            "symbol": "CESC",
+                            "bucket": "F&O",
+                            "direction": "SHORT",
+                            "entryPrice": 127.4,
+                            "slPrice": 128.4,
+                            "tp1Price": 125.9,
+                            "tp2Price": 124.9,
+                            "status": "OPEN",
+                            "livePrice": 126.4,
+                        }
+                    )
+                    self.assertEqual(len(tg_sent), 1)
+                    self.assertEqual(len(wa_sent), 1)
+
+            asyncio.run(scenario())
+
 
 if __name__ == "__main__":
     unittest.main()

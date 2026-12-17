@@ -41,6 +41,8 @@ DEFAULT_MAX_HOLD_MINUTES = 240
 DEFAULT_REENTRY_COOLDOWN_MINUTES = 15
 DEFAULT_NOTIONAL_FEE_BPS = 4.0
 DEFAULT_HOLDING_ROLLOVER_BPS_8H = 1.0
+DEFAULT_INDIAN_FNO_FEE_BPS = 5.0
+RAW_INDEX_SYMBOLS = {"SENSEX", "NIFTY50", "NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"}
 
 
 def _env_float(name: str, default: float) -> float:
@@ -102,7 +104,12 @@ def compute_estimated_charges(
     r_bps = rollover_bps_8h if rollover_bps_8h is not None else _env_float("PAPER_HOLDING_ROLLOVER_BPS_8H", DEFAULT_HOLDING_ROLLOVER_BPS_8H)
 
     if symbol not in ("BTCUSDT", "GOLD"):
-        return 0.0, "0.00 (no crypto/gold rollover)"
+        in_bps = fee_bps if fee_bps is not None else _env_float("PAPER_INDIAN_FNO_FEE_BPS", DEFAULT_INDIAN_FNO_FEE_BPS)
+        notional = max(0.0, float(entry_price) * float(quantity))
+        if notional <= 0.0 or in_bps <= 0.0:
+            return 0.0, "0.00 (0 bps cfg)"
+        charges = round(notional * ((2.0 * max(0.0, in_bps)) / 10_000.0), 2)
+        return charges, f"Est. Indian F&O/equity charges ({in_bps:.1f}bps/side)"
 
     notional = max(0.0, float(entry_price) * float(quantity))
     if notional <= 0.0 or (f_bps <= 0.0 and r_bps <= 0.0):
@@ -766,6 +773,15 @@ def format_dual_alert(
             f"Live Spot: {spot_str} | Entry: {px_prefix}{trade.entry_price:.2f}\n"
             f"SL: {px_prefix}{trade.sl_price:.2f} | TP: {px_prefix}{trade.tp_price:.2f} | Risk: {trade.risk_pct:.2f}%\n"
             f"Time: {ts_ist}"
+        )
+    elif event_type == "NEW_SCREENER_1M":
+        tp1_str = f"{trade.tp1_price:.2f}" if trade.tp1_price is not None else "—"
+        tg = (
+            f"📊 <b>[SCREENER 1M PAPER] {trade.symbol} {trade.direction}</b>\n"
+            f"Bucket: {trade.bucket or trade.kill_zone} | Qty: {qty_label}\n"
+            f"Entry: {trade.entry_price:.2f} | SL: {trade.sl_price:.2f}\n"
+            f"TP1 (1.5R): {tp1_str} | TP2 (2.5R): {trade.tp_price:.2f}\n"
+            f"Risk: {trade.risk_pct:.2f}% | Time: {ts_ist}"
         )
     elif event_type == "BE_SHIFT":
         tg = (
@@ -1546,6 +1562,10 @@ class IctPaperEngine:
         if not trade_id or not symbol:
             raise ValueError("tradeId and symbol are required")
 
+        bucket = str(payload.get("bucket") or "").strip() or None
+        if (bucket or "").upper() == "INDEX" or symbol in RAW_INDEX_SYMBOLS:
+            return {"ok": False, "skipped": True, "reason": "RAW_INDEX_SPOT_BLOCKED"}
+
         dir_raw = str(payload.get("direction") or "").strip().upper()
         direction = "LONG" if dir_raw in ("LONG", "BULLISH", "BULLISH_REVERSAL", "CONFIRMED_BUY", "BUY") else "SHORT"
         entry_price = round(float(payload.get("entryPrice") or 0.0), 4)
@@ -1559,14 +1579,7 @@ class IctPaperEngine:
         exit_price = round(float(payload["exitPrice"]), 4) if payload.get("exitPrice") is not None else None
         exit_reason = str(payload["exitReason"]) if payload.get("exitReason") else None
         live_px = float(payload["livePrice"]) if payload.get("livePrice") is not None else (exit_price if exit_price is not None else entry_price)
-        if payload.get("pnl") is not None:
-            pnl = round(float(payload["pnl"]), 2)
-        else:
-            ref_px = exit_price if (status == "CLOSED" and exit_price is not None) else live_px
-            diff = (ref_px - entry_price) if direction == "LONG" else (entry_price - ref_px)
-            pnl = round(diff, 2)
 
-        bucket = str(payload.get("bucket") or "").strip() or None
         trail_mode = str(payload.get("trailMode") or "1M_EMA_5_15").strip()
         opened_at = str(payload.get("openedAt") or now_ist().isoformat())
         closed_at = str(payload.get("closedAt") or now_ist().isoformat()) if status == "CLOSED" else None
@@ -1574,8 +1587,8 @@ class IctPaperEngine:
             payload.get("rationale")
             or f"Screener 1m EMA (5/15/50) confirmed [{bucket or 'MULTI'}] · TP1={tp1_price or '—'} · TP2={tp2_price}"
         )
-        risk_amount = round(abs(entry_price - initial_sl), 2)
 
+        alerts: List[tuple[str, str]] = []
         async with self._lock:
             existing_idx = next(
                 (i for i, item in enumerate(self.trades) if item.id == trade_id and item.strategy == "SCREENER_1M"),
@@ -1585,7 +1598,15 @@ class IctPaperEngine:
                 prev = self.trades[existing_idx]
                 opened_at = prev.opened_at
                 initial_sl = prev.initial_sl_price
+                qty = prev.quantity
+                risk_pct = prev.risk_pct if prev.risk_pct > 0 else round(self.current_risk_pct, 2)
                 risk_amount = prev.risk_amount
+                if payload.get("pnl") is not None:
+                    pnl = round(float(payload["pnl"]), 2)
+                else:
+                    ref_px = exit_price if (status == "CLOSED" and exit_price is not None) else live_px
+                    diff = (ref_px - prev.entry_price) if direction == "LONG" else (prev.entry_price - ref_px)
+                    pnl = round(diff * qty, 2)
                 trade = PaperTrade(
                     id=prev.id,
                     symbol=symbol,
@@ -1595,9 +1616,9 @@ class IctPaperEngine:
                     sl_price=active_sl,
                     initial_sl_price=initial_sl,
                     tp_price=tp2_price,
-                    risk_pct=0.0,
+                    risk_pct=risk_pct,
                     risk_amount=risk_amount,
-                    quantity=1.0,
+                    quantity=qty,
                     status=status,
                     be_moved=be_moved or prev.be_moved,
                     exit_price=exit_price,
@@ -1615,6 +1636,20 @@ class IctPaperEngine:
                 )
                 self.trades[existing_idx] = trade
             else:
+                risk_pct = round(float(payload.get("riskPct") or self.current_risk_pct), 2)
+                sl_dist = max(abs(entry_price - initial_sl), entry_price * 0.001, 0.01)
+                risk_budget = max(100.0, round(self.realized_balance * (risk_pct / 100.0), 2))
+                if (bucket or "").upper() in ("F&O", "EQUITY", ""):
+                    qty = float(max(1, math.floor(risk_budget / sl_dist)))
+                else:
+                    qty = round(max(0.0001, risk_budget / sl_dist), 4)
+                risk_amount = round(sl_dist * qty, 2)
+                if payload.get("pnl") is not None:
+                    pnl = round(float(payload["pnl"]), 2)
+                else:
+                    ref_px = exit_price if (status == "CLOSED" and exit_price is not None) else live_px
+                    diff = (ref_px - entry_price) if direction == "LONG" else (entry_price - ref_px)
+                    pnl = round(diff * qty, 2)
                 trade = PaperTrade(
                     id=trade_id,
                     symbol=symbol,
@@ -1624,9 +1659,9 @@ class IctPaperEngine:
                     sl_price=active_sl,
                     initial_sl_price=initial_sl,
                     tp_price=tp2_price,
-                    risk_pct=0.0,
+                    risk_pct=risk_pct,
                     risk_amount=risk_amount,
-                    quantity=1.0,
+                    quantity=qty,
                     status=status,
                     be_moved=be_moved,
                     exit_price=exit_price,
@@ -1644,8 +1679,13 @@ class IctPaperEngine:
                 )
                 self.trades.insert(0, trade)
                 self.trades = self.trades[:200]
+                if status == "OPEN":
+                    self._enqueue_alert(alerts, "NEW_SCREENER_1M", trade, spot_price=entry_price)
             self._upsert_trade(trade)
 
+        for tg_msg, wa_msg in alerts:
+            await self.notifier.send(tg_msg)
+            await self.whatsapp_notifier.send(wa_msg)
         await self._broadcast()
         return {"ok": True, "trade": trade.to_dict()}
 

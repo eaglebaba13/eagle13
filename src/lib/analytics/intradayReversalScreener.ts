@@ -717,6 +717,35 @@ export function sortScreenerResultsSignalsFirst(
 
 export const SCREENER_ALERT_COOLDOWN_MS = 15 * 60 * 1000;
 
+export const SCREENER_RAW_INDEX_SYMBOLS: ReadonlySet<string> = new Set([
+  "NIFTY50",
+  "NIFTY",
+  "BANKNIFTY",
+  "FINNIFTY",
+  "SENSEX",
+  "MIDCPNIFTY",
+]);
+
+/**
+ * Only non-index, non-ban / non-upcoming-ban instruments may sync as SCREENER_1M paper trades.
+ * Raw INDEX spot symbols (e.g. SENSEX, NIFTY50) stay visible in Screener UI for reference only.
+ */
+export function isScreenerPaperSyncEligible(
+  symbol: string,
+  bucket: ScreenerAssetBucket | string,
+  blockedFoSymbols?: ReadonlySet<string>,
+): boolean {
+  const sym = symbol.trim().toUpperCase();
+  if (!sym) return false;
+  if (String(bucket).toUpperCase() === "INDEX" || SCREENER_RAW_INDEX_SYMBOLS.has(sym)) {
+    return false;
+  }
+  if (blockedFoSymbols?.has(sym)) {
+    return false;
+  }
+  return true;
+}
+
 export function isScreenerAlertEligible(item: ScreenerScanResult): boolean {
   return item.emaStatus === "CONFIRMED_BUY" || item.emaStatus === "CONFIRMED_SELL";
 }
