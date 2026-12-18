@@ -432,12 +432,16 @@ export async function getFiiDiiData(): Promise<FiiDiiCombinedPayload> {
         fno,
       };
 
-      // Merge into history
+      // Merge into history, deduplicate by date, and enforce descending chronological continuity
       const existingHistory = cached?.history ?? [];
-      const updatedHistory = [
-        currentRow,
-        ...existingHistory.filter((r) => r.date !== liveCash.date),
-      ].slice(0, 30);
+      const mergedByDate = new Map<string, FiiDiiRow>();
+      for (const r of existingHistory) {
+        if (r?.date) mergedByDate.set(r.date, r);
+      }
+      mergedByDate.set(currentRow.date, currentRow);
+      const updatedHistory = Array.from(mergedByDate.values())
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .slice(0, 30);
 
       // Update disk cache
       writeFiiDiiCache({
@@ -467,13 +471,16 @@ export async function getFiiDiiData(): Promise<FiiDiiCombinedPayload> {
   // Fallback to cache if available
   if (cached) {
     const status = determineMarketStatus(cached.date);
+    const sortedHistory = [...(cached.history ?? [])].sort((a, b) =>
+      b.date.localeCompare(a.date),
+    );
     return {
       date: cached.date,
       fii: cached.fii,
       dii: cached.dii,
       fno: cached.fno,
       status,
-      rows: cached.history ?? [],
+      rows: sortedHistory,
       fetchedAt: new Date().toISOString(),
       source: "CACHE",
     };

@@ -35,6 +35,7 @@ import {
   RuntimeReadinessStripFallback,
 } from "@/components/runtime-readiness/RuntimeReadinessStrip";
 import { useRuntimeReadinessQuery } from "@/lib/runtime-readiness/use-runtime-readiness";
+import { useMarketSession } from "@/hooks/use-market-session";
 
 const GtiSummaryCard = lazy(() =>
   import("@/components/dashboard/GtiSummaryCard").then((m) => ({ default: m.GtiSummaryCard })),
@@ -123,6 +124,7 @@ function Dashboard() {
 }
 
 function DashboardContent({ market }: { market: ReturnType<typeof useQuery<Awaited<ReturnType<typeof getMarketData>>>> }) {
+  const session = useMarketSession();
   const { data, dataUpdatedAt, isFetching, isStale, error, refetch } =
     market as typeof market & { data: NonNullable<typeof market.data> };
   type TabKey = "nifty" | "banknifty" | "sensex" | "btc" | "gold";
@@ -325,9 +327,38 @@ function DashboardContent({ market }: { market: ReturnType<typeof useQuery<Await
           style={{
             display: "flex",
             justifyContent: "flex-end",
+            alignItems: "center",
+            gap: 10,
             marginBottom: 10,
           }}
         >
+          <span
+            style={{
+              fontFamily: "var(--eb-mono)",
+              fontSize: 11,
+              fontWeight: 700,
+              letterSpacing: 0.8,
+              padding: "5px 10px",
+              borderRadius: 6,
+              border: session.isOpen
+                ? "1px solid rgba(0, 201, 122, 0.35)"
+                : session.color === "yellow"
+                  ? "1px solid rgba(251, 191, 36, 0.35)"
+                  : "1px solid var(--eb-border)",
+              background: session.isOpen
+                ? "rgba(0, 201, 122, 0.12)"
+                : session.color === "yellow"
+                  ? "rgba(251, 191, 36, 0.12)"
+                  : "transparent",
+              color: session.isOpen
+                ? "var(--eb-bull)"
+                : session.color === "yellow"
+                  ? "#fbbf24"
+                  : "var(--eb-muted)",
+            }}
+          >
+            NSE: {session.status}
+          </span>
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}

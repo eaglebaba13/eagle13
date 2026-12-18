@@ -104,11 +104,15 @@ export async function fetchIndexDailyData(symbol: "NIFTY" | "BANKNIFTY", targetD
   let sessionDate = current.date;
   let starDayHigh = current.high;
   let starDayLow = current.low;
+  let quotePrevClose: number | null = null;
   if (!historical) {
     const { UpstoxHistoricalAdapter } = await import("./provider-foundation/upstox/upstox-historical.adapter.server");
     const quote = await new UpstoxHistoricalAdapter().fetchQuote(symbol === "NIFTY" ? "NIFTY50" : "BANKNIFTY", now.toISOString());
     if (quote.ok) {
       livePrice = quote.data.last;
+      if (typeof quote.data.prevClose === "number" && Number.isFinite(quote.data.prevClose) && quote.data.prevClose > 0) {
+        quotePrevClose = quote.data.prevClose;
+      }
       const providerTime = Date.parse(quote.data.telemetry.providerTime ?? "");
       sessionDate = Number.isFinite(providerTime)
         ? new Date(providerTime + 19800_000).toISOString().slice(0, 10)
@@ -132,7 +136,11 @@ export async function fetchIndexDailyData(symbol: "NIFTY" | "BANKNIFTY", targetD
   if (!prev) throw new Error(`Previous trading session unavailable for ${symbol} on ${toDate}`);
   const ema13 = computeEma(candles.map((c) => c.close), 13);
   const rsi = calculateRsi(candles, { period: 14 }).points.at(-1)?.values.rsi;
-  return { livePrice: round2(livePrice), prevClose: round2(prev.close), prevHigh: round2(prev.high),
+  const anchoredPrevClose =
+    !historical && targetDateStr === today && quotePrevClose != null
+      ? quotePrevClose
+      : prev.close;
+  return { livePrice: round2(livePrice), prevClose: round2(anchoredPrevClose), prevHigh: round2(prev.high),
     prevLow: round2(prev.low), ema13, rsi14: rsi != null ? round2(rsi) : null,
     dateStr: prev.date, sessionDate, starDayHigh, starDayLow, historical };
 }

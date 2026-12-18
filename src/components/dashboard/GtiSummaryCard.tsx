@@ -99,8 +99,8 @@ export function GtiSummaryCard() {
             sub={data.vix.regime}
           />
           <Row
-            label="Combined PCR"
-            value={data.combinedPcr.score != null ? data.combinedPcr.score.toFixed(1) : "—"}
+            label="Combined PCR Score"
+            value={data.combinedPcr.score != null ? `${data.combinedPcr.score.toFixed(1)} / 100` : "—"}
             sub={data.combinedPcr.state}
           />
           <Row label="Breadth" value={data.breadthState} />

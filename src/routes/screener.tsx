@@ -489,17 +489,39 @@ function IntradayReversalScreenerPage() {
                         {row.marketStatus === "UNAVAILABLE" ? (
                           <span className="text-zinc-500">—</span>
                         ) : (
-                          <span
-                            className={`px-2 py-0.5 rounded text-[9px] font-bold border ${
-                              row.reversalDirection === "BULLISH_REVERSAL"
-                                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
-                                : row.reversalDirection === "BEARISH_REVERSAL"
-                                  ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
-                                  : "bg-[#141b26] text-zinc-500 border-white/10"
-                            }`}
-                          >
-                            {row.reversalDirection.replace("_", " ")}
-                          </span>
+                          <div className="space-y-1">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[9px] font-bold border ${
+                                row.reversalDirection === "BULLISH_REVERSAL"
+                                  ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                                  : row.reversalDirection === "BEARISH_REVERSAL"
+                                    ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
+                                    : "bg-[#141b26] text-zinc-500 border-white/10"
+                              }`}
+                            >
+                              {row.reversalDirection.replace("_", " ")}
+                            </span>
+                            {row.gtfChecklist && (
+                              <div className="text-[9px] text-zinc-400 leading-tight whitespace-normal max-w-[240px]">
+                                <span
+                                  className={
+                                    row.gtfChecklist.eligibleForOptionBuying
+                                      ? "text-cyan-300 font-bold"
+                                      : "text-amber-300 font-bold"
+                                  }
+                                >
+                                  {row.gtfChecklist.eligibleForOptionBuying
+                                    ? `GTF: ${row.gtfChecklist.direction}`
+                                    : `GTF: ${row.gtfChecklist.gateReason ?? "EXCLUDED"}`}
+                                </span>
+                                {row.gtfChecklist.expectedMovePct != null &&
+                                  ` · Exp ${row.gtfChecklist.expectedMovePct}%`}
+                                {` · ${row.gtfChecklist.timeWindow} · ${row.gtfChecklist.ivContext} · ${row.gtfChecklist.spreadLiquidity}`}
+                                {row.gtfChecklist.foBanStatus !== "N/A" &&
+                                  ` · Ban: ${row.gtfChecklist.foBanStatus}`}
+                              </div>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td className="px-3 py-2.5 text-right">

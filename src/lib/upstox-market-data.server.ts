@@ -58,7 +58,7 @@ export async function fetchUpstoxIndexQuote(
   try {
     const [quoteRes, histRes] = await Promise.all([
       adapter.fetchQuote(symbol, nowIso),
-      adapter.fetchHistorical(symbol, "1d", 5, nowIso).catch(() => null),
+      adapter.fetchHistorical(symbol, "1d", 10, nowIso).catch(() => null),
     ]);
     if (!quoteRes.ok) {
       return {

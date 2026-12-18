@@ -462,6 +462,20 @@ export function ICTPaperTradingDashboard({
         ))}
       </div>
 
+      {/* GTF Pre-Trade Scope & Risk Diagnostics */}
+      <div className="px-3.5 py-2.5 rounded-xl bg-[#11161f] border border-white/10 flex flex-wrap items-center justify-between gap-2 text-[10px]">
+        <div className="flex flex-wrap items-center gap-2 text-zinc-300">
+          <span className="px-1.5 py-0.5 rounded bg-[#141b26] border border-cyan-500/30 text-cyan-300 font-bold">
+            GTF PRE-TRADE SCOPE
+          </span>
+          <span>Indian Indices &amp; Non-Ban F&amp;O Only (BTC, GOLD, Raw INDEX Spot &amp; F&amp;O Ban Excluded)</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 text-zinc-400">
+          <span>Invariant Risk: <strong className="text-emerald-300">1.00%</strong></span>
+          <span>Live Broker Execution: <strong className="text-rose-300">DISABLED</strong></span>
+        </div>
+      </div>
+
       {/* Trade Journal */}
       <div className="rounded-xl bg-[#11161f] border border-white/10 overflow-hidden">
         <div className="p-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">

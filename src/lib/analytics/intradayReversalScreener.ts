@@ -9,6 +9,10 @@
  */
 
 import { NSE_FNO_UNIVERSE } from "./nseFnOUniverse";
+import {
+  buildGtfPreTradeChecklist,
+  type GtfPreTradeChecklist,
+} from "./gtfPreTradeChecklist";
 
 export type ScreenerAssetBucket = "INDEX" | "F&O" | "GOLD" | "SILVER" | "BTC";
 
@@ -152,6 +156,7 @@ export interface ScreenerScanResult {
   readonly livePnlPct?: number | null;
   readonly isLatched?: boolean;
   readonly closedEvent?: ScreenerClosedTradeEvent | null;
+  readonly gtfChecklist?: GtfPreTradeChecklist;
 }
 
 export interface ScreenerAlertStatus {
@@ -414,6 +419,15 @@ export function evaluateIntradayReversal(args: {
     slPct,
     slGuardrailFlag,
     candleTimeIso: new Date(last5m.timeMs + 19_800_000).toISOString().replace("Z", "+05:30"),
+    gtfChecklist: buildGtfPreTradeChecklist({
+      symbol: spec.symbol,
+      bucket: spec.bucket,
+      ltp,
+      reversalDirection,
+      emaStatus,
+      suggestedSl,
+      nowMs: args.nowMs,
+    }),
   };
 }
 
@@ -639,7 +653,7 @@ export function reconcileScreenerLatch(
         ? "BE SHIFT"
         : "ACTIVE";
 
-  return {
+  const finalResult: ScreenerScanResult = {
     ...rawResult,
     reversalDirection: latch.direction,
     emaStatus: latch.stage,
@@ -660,6 +674,19 @@ export function reconcileScreenerLatch(
     livePnlPct,
     isLatched: true,
     closedEvent: null,
+  };
+  return {
+    ...finalResult,
+    gtfChecklist: buildGtfPreTradeChecklist({
+      symbol: finalResult.symbol,
+      bucket: finalResult.bucket,
+      ltp: finalResult.ltp,
+      reversalDirection: finalResult.reversalDirection,
+      emaStatus: finalResult.emaStatus,
+      suggestedSl: finalResult.suggestedSl,
+      tp1: finalResult.tp1,
+      nowMs,
+    }),
   };
 }
 

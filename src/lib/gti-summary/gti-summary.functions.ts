@@ -188,12 +188,18 @@ export const getGtiSummaryInternal = createServerOnlyFn(
     const hasLiveInputs = nifty != null || vixValue != null || pcrReading != null;
     const source: "MIXED" | "RESEARCH_DEMO" = hasLiveInputs ? "MIXED" : "RESEARCH_DEMO";
 
+    const rawPcrScore = pcrReading?.combinedScore;
+    const sanitizedPcrScore =
+      typeof rawPcrScore === "number" && Number.isFinite(rawPcrScore)
+        ? Math.round(Math.max(0, Math.min(100, rawPcrScore)) * 10) / 10
+        : null;
+
     return {
       nifty,
       banknifty,
       vix: { value: vixValue, regime: vix.regime, rising: vix.rising },
       combinedPcr: {
-        score: pcrReading?.combinedScore ?? null,
+        score: sanitizedPcrScore,
         state: pcrReading?.confirmedState ?? "NO_TRADE",
         direction: pcrReading?.direction ?? "NEUTRAL",
       },

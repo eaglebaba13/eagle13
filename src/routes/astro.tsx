@@ -501,6 +501,45 @@ function AstroWorkstationPage() {
               />
             </div>
 
+            {/* ⚡ LIVE MARKET SESSION BADGE */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                padding: "5px 10px",
+                borderRadius: 6,
+                background: session.isOpen
+                  ? "rgba(0, 201, 122, 0.14)"
+                  : session.color === "yellow"
+                    ? "rgba(251, 191, 36, 0.14)"
+                    : "rgba(148, 163, 184, 0.12)",
+                border: session.isOpen
+                  ? "1px solid rgba(0, 201, 122, 0.35)"
+                  : session.color === "yellow"
+                    ? "1px solid rgba(251, 191, 36, 0.35)"
+                    : "1px solid rgba(148, 163, 184, 0.25)",
+                fontSize: 11,
+                fontWeight: 700,
+                fontFamily: "var(--eb-mono, monospace)",
+                color: session.isOpen
+                  ? "var(--eb-bull, #00c97a)"
+                  : session.color === "yellow"
+                    ? "#fbbf24"
+                    : "var(--text-muted, #9ca3af)",
+              }}
+            >
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: "50%",
+                  background: "currentColor",
+                }}
+              />
+              <span>NSE: {session.status}</span>
+            </div>
+
             {/* ⚡ AUTO-SYNCED PREV CLOSE PILL */}
             <div
               style={{

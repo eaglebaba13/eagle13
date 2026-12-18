@@ -65,7 +65,11 @@ export function mapUpstoxToIndexQuote(input: MapUpstoxQuoteInput): IndexQuote {
   const prev = prevIdx >= 0 ? sorted[prevIdx] : null;
   const sessionBefore = prevIdx > 0 ? sorted[prevIdx - 1] : prev;
 
-  const prevClose = prev?.close ?? tick.prevClose ?? tick.open ?? livePrice;
+  const exchangePrevClose =
+    typeof tick.prevClose === "number" && Number.isFinite(tick.prevClose) && tick.prevClose > 0
+      ? tick.prevClose
+      : null;
+  const prevClose = exchangePrevClose ?? prev?.close ?? tick.open ?? livePrice;
   // Daily deltas use the quote API baseline, never an intraday/historical candle.
   const daily = resolveUpstoxDailyChange({
     lastPrice: tick.last,

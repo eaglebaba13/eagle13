@@ -13,6 +13,10 @@ import { REQUIRED_SECURITY_HEADERS } from "@/lib/security-audit";
 import { RuntimeReadinessSummary } from "@/components/runtime-readiness";
 import { useRuntimeReadinessQuery } from "@/lib/runtime-readiness/use-runtime-readiness";
 
+declare const __EAGLEBABA_BUILD_VERSION__: string | undefined;
+declare const __EAGLEBABA_GIT_COMMIT__: string | undefined;
+declare const __EAGLEBABA_DEPLOYED_AT__: string | undefined;
+
 export const Route = createFileRoute("/_authenticated/admin/system-status")({
   head: () => ({
     meta: [
@@ -38,10 +42,17 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 }
 
 function SystemStatusPage() {
-  const buildVersion = (import.meta.env.VITE_BUILD_VERSION as string | undefined) ?? "dev";
-  const gitCommit = (import.meta.env.VITE_GIT_COMMIT as string | undefined) ?? "local";
+  const buildVersion =
+    (import.meta.env.VITE_BUILD_VERSION as string | undefined) ??
+    (typeof __EAGLEBABA_BUILD_VERSION__ !== "undefined" ? __EAGLEBABA_BUILD_VERSION__ : "dev");
+  const gitCommit =
+    (import.meta.env.VITE_GIT_COMMIT as string | undefined) ??
+    (typeof __EAGLEBABA_GIT_COMMIT__ !== "undefined" ? __EAGLEBABA_GIT_COMMIT__ : "local");
   const deployedAt =
-    (import.meta.env.VITE_DEPLOYED_AT as string | undefined) ?? "Not recorded by deployment";
+    (import.meta.env.VITE_DEPLOYED_AT as string | undefined) ??
+    (typeof __EAGLEBABA_DEPLOYED_AT__ !== "undefined"
+      ? __EAGLEBABA_DEPLOYED_AT__
+      : "Not recorded by deployment");
 
   const rq = useRuntimeReadinessQuery();
   const report = rq.data ?? null;

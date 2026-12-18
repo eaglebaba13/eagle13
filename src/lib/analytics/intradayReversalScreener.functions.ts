@@ -19,6 +19,10 @@ import {
   type ScreenerScanResult,
   type ScreenerSnapshot,
 } from "./intradayReversalScreener";
+import {
+  buildGtfPreTradeChecklist,
+  type GtfFoBanStatus,
+} from "./gtfPreTradeChecklist";
 
 const UPSTOX_BASE = "https://api.upstox.com/v3/historical-candle";
 const YAHOO_BASE = "https://query1.finance.yahoo.com/v8/finance/chart/";
@@ -442,23 +446,38 @@ function resolveTelegramChatIds(): string[] {
   return out;
 }
 
-async function getBlockedFoSymbols(): Promise<Set<string>> {
-  const blocked = new Set<string>();
+async function getFoBanStatusMap(): Promise<Map<string, GtfFoBanStatus>> {
+  const statusMap = new Map<string, GtfFoBanStatus>();
   try {
-    const [{ getFoBanTrackerReport }, { isFoAlertEligible }] = await Promise.all([
-      import("@/lib/market-data/fo-ban-tracker.server"),
-      import("@/lib/smart-alerts/ban-filter"),
-    ]);
+    const { getFoBanTrackerReport } = await import("@/lib/market-data/fo-ban-tracker.server");
     const report = await getFoBanTrackerReport(false);
-    for (const sec of report.inBan) blocked.add(sec.symbol.toUpperCase());
-    for (const sec of report.upcomingBan) blocked.add(sec.symbol.toUpperCase());
+    for (const sec of report.inBan) statusMap.set(sec.symbol.toUpperCase(), "IN_BAN");
+    for (const sec of report.upcomingBan) statusMap.set(sec.symbol.toUpperCase(), "UPCOMING_BAN");
+    for (const sec of report.recentlyUnbanned) statusMap.set(sec.symbol.toUpperCase(), "RECENTLY_UNBANNED");
     for (const [sym, entry] of Object.entries(report.allMap)) {
-      if (!isFoAlertEligible(entry.status) || entry.mwplPercent >= 80) {
-        blocked.add(sym.toUpperCase());
+      const upper = sym.toUpperCase();
+      if (statusMap.has(upper)) continue;
+      if (entry.status === "IN_BAN" || entry.status === "UPCOMING_BAN" || entry.mwplPercent >= 80) {
+        statusMap.set(upper, entry.status === "IN_BAN" ? "IN_BAN" : "UPCOMING_BAN");
+      } else if (entry.status === "RECENTLY_UNBANNED") {
+        statusMap.set(upper, "RECENTLY_UNBANNED");
+      } else {
+        statusMap.set(upper, "NORMAL");
       }
     }
   } catch (err) {
     console.warn("[screener-fo-ban] tracker lookup skipped:", err instanceof Error ? err.message : String(err));
+  }
+  return statusMap;
+}
+
+async function getBlockedFoSymbols(): Promise<Set<string>> {
+  const blocked = new Set<string>();
+  const statusMap = await getFoBanStatusMap();
+  for (const [sym, st] of statusMap.entries()) {
+    if (st === "IN_BAN" || st === "UPCOMING_BAN") {
+      blocked.add(sym);
+    }
   }
   return blocked;
 }
@@ -685,10 +704,25 @@ export const fetchIntradayReversalScreener = createServerFn({ method: "GET" })
           .toISOString()
           .replace("Z", "+05:30");
 
+        const foBanStatusMap = await getFoBanStatusMap();
+        const enrichedResults = results.map((row) => ({
+          ...row,
+          gtfChecklist: buildGtfPreTradeChecklist({
+            symbol: row.symbol,
+            bucket: row.bucket,
+            ltp: row.ltp,
+            reversalDirection: row.reversalDirection,
+            emaStatus: row.emaStatus,
+            suggestedSl: row.suggestedSl,
+            tp1: row.tp1,
+            foBanStatus: foBanStatusMap.get(row.symbol.toUpperCase()) ?? "NORMAL",
+          }),
+        }));
+
         return {
           title: "EagleBABA Multi-Asset Intraday Reversal Screener",
           generatedAtIst: istIso,
-          results: sortScreenerResultsSignalsFirst(results),
+          results: sortScreenerResultsSignalsFirst(enrichedResults),
         };
       },
       { ttlMs: 30_000, swrMs: 120_000 },
