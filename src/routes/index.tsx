@@ -63,35 +63,52 @@ export function PublicLandingPage() {
     staleTime: 10_000,
   });
 
-  const tickerItems = useMemo(() => [
-    { symbol: "NIFTY 50", name: "NSE Index", expected: "^NSEI", quote: marketData?.nifty, index: true },
-    { symbol: "BANK NIFTY", name: "Banking Benchmark", expected: "^NSEBANK", quote: marketData?.banknifty, index: true },
-    { symbol: "BSE SENSEX", name: "BSE 30", expected: "^BSESN", quote: marketData?.sensex, index: true },
-    { symbol: "COMEX GOLD", name: "Gold futures · USD", expected: "GC=F", quote: marketData?.gold, index: false },
-    { symbol: "BTC / USD", name: "Bitcoin spot · USD", expected: "BTC-USD", quote: marketData?.btc, index: false },
-  ].map(({ symbol, name, expected, quote: candidate, index }) => {
+  const indianIndexItems = useMemo(() => [
+    { symbol: "NIFTY 50", name: "NSE Benchmark", expected: "^NSEI", quote: marketData?.nifty },
+    { symbol: "BANK NIFTY", name: "Banking Index", expected: "^NSEBANK", quote: marketData?.banknifty },
+    { symbol: "BSE SENSEX", name: "BSE 30 Index", expected: "^BSESN", quote: marketData?.sensex },
+  ].map(({ symbol, name, expected, quote: candidate }) => {
     const quote = candidate?.symbol === expected ? candidate : null;
     const daily = quote?.dailyQuote?.source === "UPSTOX" ? quote.dailyQuote : null;
-    const changePct = index ? daily?.changePct ?? null : quote?.changePct ?? null;
+    const changePct = daily?.changePct ?? quote?.changePct ?? null;
     return {
       symbol,
       name,
       price: quote?.livePrice ?? quote?.prevDay?.close ?? null,
       changePct,
       isUp: changePct !== null && changePct > 0,
-      status: quote?.marketState === "CLOSED" ? "MARKET CLOSED · LAST CLOSE" :
-        quote ? "OPEN" : "QUOTE UNAVAILABLE",
-      unit: index ? "₹" : "$",
+      isOpen: quote?.marketState === "OPEN",
+      status: quote?.marketState === "OPEN"
+        ? "LIVE MARKET"
+        : quote
+          ? "MARKET CLOSED · LAST CLOSE"
+          : "FEED STANDBY",
+      unit: "₹",
     };
+  }), [marketData]);
+
+  const globalSecondaryItems = useMemo(() => [
+    { symbol: "COMEX GOLD", expected: "GC=F", quote: marketData?.gold },
+    { symbol: "BTC / USD", expected: "BTC-USD", quote: marketData?.btc },
+  ].flatMap(({ symbol, expected, quote: candidate }) => {
+    const quote = candidate?.symbol === expected ? candidate : null;
+    const price = quote?.livePrice ?? quote?.prevDay?.close ?? null;
+    if (price === null) return [];
+    return [{
+      symbol,
+      price,
+      changePct: quote?.changePct ?? null,
+      unit: "$",
+    }];
   }), [marketData]);
 
   const terminalUrl = isAuthenticated ? "/dashboard" : "/auth";
 
   return (
-    <div className="min-h-screen bg-[#08090C] text-[#E0E2EC] font-sans antialiased selection:bg-[#E5B869]/30 selection:text-[#FFF7D6]">
+    <div className="min-h-screen bg-[#090c10] text-[#E0E2EC] font-sans antialiased selection:bg-[#E5B869]/30 selection:text-[#FFF7D6]">
       {/* ── PUBLIC NAVIGATION BAR ── */}
-      <header className="sticky top-0 z-50 w-full border-b border-[#E5B869]/15 bg-[#08090C]/85 backdrop-blur-xl">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between">
+      <header className="sticky top-0 z-50 w-full border-b border-white/10 bg-[#090c10]/90 backdrop-blur-xl">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-[72px] flex items-center justify-between gap-4">
           {/* Logo & Brand Identity */}
           <Link to="/" className="flex items-center gap-3.5 group">
             <div className="relative">
@@ -262,102 +279,131 @@ export function PublicLandingPage() {
       </header>
 
       {/* ── SECTION 1: HERO & REAL-TIME TICKER ── */}
-      <section className="relative overflow-hidden pt-16 pb-20 md:pt-24 md:pb-28 border-b border-[#E5B869]/10">
+      <section className="relative overflow-hidden pt-12 pb-16 md:pt-20 md:pb-24 border-b border-white/10">
         {/* Subtle Ambient Background Lighting */}
-        <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[900px] h-[450px] bg-gradient-to-b from-[#E5B869]/12 via-[#06B6D4]/5 to-transparent blur-[120px] pointer-events-none -z-10" />
+        <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[820px] h-[380px] bg-gradient-to-b from-[#E5B869]/10 via-[#E5B869]/3 to-transparent blur-[110px] pointer-events-none -z-10" />
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
           {/* Institutional Release Pill */}
-          <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full border border-[#E5B869]/30 bg-[#0E1015]/80 backdrop-blur-md mb-8">
+          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-white/10 bg-[#11161f]/90 backdrop-blur-md mb-6">
             <span className="relative flex h-2 w-2">
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#10B981] opacity-75" />
               <span className="relative inline-flex rounded-full h-2 w-2 bg-[#10B981]" />
             </span>
-            <span className="text-[11px] font-mono tracking-widest text-[#E5B869] uppercase font-semibold">
+            <span className="text-[11px] font-mono tracking-widest text-zinc-200 uppercase font-semibold">
               INSTITUTIONAL QUANTITATIVE WORKSTATION • v1.0-RC1
             </span>
           </div>
 
           {/* Master Headline */}
-          <h1 className="text-4xl sm:text-5xl md:text-6xl lg:text-7xl font-extrabold tracking-tight text-white max-w-5xl mx-auto leading-[1.12]">
-            Institutional Quantitative Edge{" "}
-            <span className="block mt-2 bg-gradient-to-r from-[#E5B869] via-[#F7D89C] to-[#06B6D4] bg-clip-text text-transparent">
-              Decoded by Time, Order Flow & Harmonics
+          <h1 className="text-3xl sm:text-5xl md:text-6xl font-extrabold tracking-[-0.03em] text-white max-w-4xl mx-auto leading-[1.06]">
+            Institutional Quantitative Edge
+            <span className="block mt-1.5 text-zinc-300 font-bold">
+              Decoded by Time, Order Flow &amp; Harmonics
             </span>
           </h1>
 
           {/* Subheading */}
-          <p className="mt-6 text-base sm:text-lg md:text-xl text-zinc-400 max-w-3xl mx-auto leading-relaxed">
+          <p className="mt-5 text-sm sm:text-base md:text-lg text-zinc-400 max-w-2xl mx-auto leading-relaxed">
             Precision-engineered research workstation for Indian F&amp;O, Commodities, and
             Equities. Harness dynamic 10-year Lunar synodic cycles, ICT Unicorn scanners, and Gann
             Square of 9 mechanics.
           </p>
 
           {/* CTAs */}
-          <div className="mt-10 flex flex-wrap items-center justify-center gap-4">
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-3.5">
             <Link
               to={terminalUrl}
-              className="inline-flex items-center gap-2.5 px-8 py-4 rounded-xl text-sm font-bold uppercase tracking-wider bg-gradient-to-r from-[#E5B869] via-[#F3CE85] to-[#C99738] text-black shadow-[0_0_30px_rgba(229,184,105,0.4)] hover:shadow-[0_0_45px_rgba(229,184,105,0.6)] transition-all transform hover:-translate-y-0.5"
+              className="inline-flex items-center gap-2.5 px-7 py-3.5 rounded-xl text-xs sm:text-sm font-bold uppercase tracking-wider bg-gradient-to-r from-[#E5B869] via-[#F3CE85] to-[#C99738] text-black shadow-[0_0_24px_rgba(229,184,105,0.35)] hover:shadow-[0_0_38px_rgba(229,184,105,0.55)] transition-all transform hover:-translate-y-0.5"
             >
-              <Zap size={18} className="fill-black stroke-black" />
+              <Zap size={17} className="fill-black stroke-black" />
               Launch Terminal
             </Link>
 
             <a
               href="#features"
-              className="inline-flex items-center gap-2 px-7 py-4 rounded-xl text-sm font-semibold tracking-wider border border-[#E5B869]/30 bg-[#0E1015]/70 text-zinc-200 hover:border-[#E5B869] hover:text-white backdrop-blur-md transition-all"
+              className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl text-xs sm:text-sm font-semibold tracking-wider border border-white/10 bg-[#11161f]/80 text-zinc-200 hover:border-[#E5B869]/40 hover:text-white backdrop-blur-md transition-all"
             >
-              <Compass size={17} className="text-[#E5B869]" />
+              <Compass size={16} className="text-[#E5B869]" />
               Explore Modules
             </a>
           </div>
 
-          {/* Real-Time Live Mini-Ticker */}
-          <div className="mt-16 pt-8 border-t border-zinc-800/80">
-            <div className="flex items-center justify-between mb-3 text-left">
+          {/* Real-Time Indian Index Strip */}
+          <div className="mt-12 md:mt-14 pt-7 border-t border-white/10">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3.5 text-left">
               <div className="flex items-center gap-2">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] animate-pulse" />
-                <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
-                  REAL-TIME UPSTOX V3 FEED
+                <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-300">
+                  INDIAN INDEX FEED · UPSTOX V3
                 </span>
               </div>
               <span className="text-[10px] font-mono text-zinc-500">
-                LOW-LATENCY STREAMING QUOTES
+                INDIAN INDICES &amp; NON-BAN F&amp;O SCOPE
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-              {tickerItems.map((item) => (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              {indianIndexItems.map((item) => (
                 <div
                   key={item.symbol}
-                  className="rounded-xl border border-zinc-800/80 bg-[#0E1015]/80 p-3.5 backdrop-blur-md text-left transition hover:border-[#E5B869]/30"
+                  className="rounded-xl border border-white/10 bg-[#11161f]/90 p-4 backdrop-blur-md text-left transition hover:border-[#E5B869]/35"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-white tracking-wide">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-white tracking-wide whitespace-nowrap">
                       {item.symbol}
                     </span>
-                    <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
+                    <span
+                      className={`text-[9px] font-mono px-2 py-0.5 rounded border whitespace-nowrap shrink-0 ${
+                        item.isOpen
+                          ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                          : "bg-[#141b26] border-white/10 text-zinc-400"
+                      }`}
+                    >
                       {item.status}
                     </span>
                   </div>
-                  <div className="mt-2 text-base font-mono font-bold text-white">
-                    {item.price === null ? "Price pending" : `${item.unit}${item.price.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                  <div className="mt-2.5 text-lg font-mono font-bold text-white tabular-nums">
+                    {item.price === null
+                      ? "—"
+                      : `${item.unit}${item.price.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
                   </div>
-                  <div className="mt-1 flex items-center justify-between text-[11px] font-mono">
+                  <div className="mt-1 flex items-center justify-between text-[11px] font-mono tabular-nums">
                     <span className="text-zinc-500">{item.name}</span>
                     <span
                       className={`inline-flex items-center gap-0.5 font-semibold ${
-                        item.changePct === null || item.changePct === 0 ? "text-zinc-400" : item.isUp ? "text-[#10B981]" : "text-rose-400"
+                        item.changePct === null || item.changePct === 0
+                          ? "text-zinc-400"
+                          : item.isUp
+                            ? "text-[#10B981]"
+                            : "text-rose-400"
                       }`}
                     >
                       {item.changePct === null || item.changePct === 0 ? null : item.isUp ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
                       {item.isUp ? "+" : ""}
-                      {item.changePct === null ? "-" : `${item.changePct.toFixed(2)}%`}
+                      {item.changePct === null ? "—" : `${item.changePct.toFixed(2)}%`}
                     </span>
                   </div>
                 </div>
               ))}
             </div>
+
+            {globalSecondaryItems.length > 0 && (
+              <div className="mt-3 flex flex-wrap items-center justify-center sm:justify-end gap-3 text-[11px] font-mono text-zinc-400 tabular-nums">
+                {globalSecondaryItems.map((g) => (
+                  <span
+                    key={g.symbol}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/10 bg-[#11161f]/60"
+                  >
+                    <span className="text-zinc-500">{g.symbol}</span>
+                    <span className="text-zinc-200 font-semibold">
+                      {g.unit}
+                      {g.price.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </section>
