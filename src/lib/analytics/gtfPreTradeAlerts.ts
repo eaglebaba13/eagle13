@@ -147,3 +147,66 @@ export function formatWhatsAppGtfAlert(raw: GtfPreTradeAlertPayload): string {
     `Invalidation: SL *${p.gates.riskAndInvalidation.invalidationLevel}* | Execution: *${execText}*`,
   ].join("\n");
 }
+
+export type GtfPaperTradeGateStatus = "PASS" | "NO-TRADE" | "OUT-OF-SCOPE";
+
+export interface GtfPaperTradeGateResult {
+  readonly status: GtfPaperTradeGateStatus;
+  readonly reason: string;
+}
+
+const EXCLUDED_BUCKETS = new Set(["BTC", "GOLD", "SILVER", "CRYPTO", "COMMODITY"]);
+const RAW_INDEX_SYMBOLS = new Set(["NIFTY", "NIFTY50", "BANKNIFTY", "FINNIFTY", "SENSEX", "MIDCPNIFTY"]);
+
+/**
+ * Classify a Paper-Trading Desk trade row into GTF gate status for UI badges & filtering:
+ * - OUT-OF-SCOPE: non-Indian instrument (BTC, GOLD, SILVER, etc.)
+ * - NO-TRADE: Indian instrument violating GTF guardrails (missing SL, risk > 1.00%, or raw INDEX spot)
+ * - PASS: Indian index option or non-ban F&O trade with committed SL and risk <= 1.00%
+ */
+export function classifyPaperTradeGtfGate(trade: {
+  readonly symbol: string;
+  readonly bucket?: string | null;
+  readonly optionSymbol?: string | null;
+  readonly risk_pct: number;
+  readonly sl_price: number;
+}): GtfPaperTradeGateResult {
+  const symUpper = String(trade.symbol ?? "").trim().toUpperCase();
+  const bucketUpper = String(trade.bucket ?? "").trim().toUpperCase();
+
+  if (EXCLUDED_BUCKETS.has(bucketUpper) || !isGtfScopeEligibleSymbol(symUpper)) {
+    return {
+      status: "OUT-OF-SCOPE",
+      reason: "Outside Indian Indices / F&O scope",
+    };
+  }
+
+  if (
+    (bucketUpper === "INDEX" || RAW_INDEX_SYMBOLS.has(symUpper)) &&
+    !trade.optionSymbol
+  ) {
+    return {
+      status: "NO-TRADE",
+      reason: "Raw INDEX spot entry (option leg required)",
+    };
+  }
+
+  if (!Number.isFinite(trade.risk_pct) || trade.risk_pct > 1.0) {
+    return {
+      status: "NO-TRADE",
+      reason: "Risk exceeds 1.00% invariant cap",
+    };
+  }
+
+  if (!Number.isFinite(trade.sl_price) || trade.sl_price <= 0) {
+    return {
+      status: "NO-TRADE",
+      reason: "Invalidation / SL not pre-committed",
+    };
+  }
+
+  return {
+    status: "PASS",
+    reason: "Indian scope, SL committed & risk <= 1.00%",
+  };
+}

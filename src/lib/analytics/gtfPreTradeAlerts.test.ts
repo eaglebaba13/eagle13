@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  classifyPaperTradeGtfGate,
   evaluateGtfGates,
   formatTelegramGtfAlert,
   formatWhatsAppGtfAlert,
@@ -115,5 +116,60 @@ describe("gtfPreTradeAlerts", () => {
     expect(btcEval.gates.noTradeGate.reasons).toContain(
       "Instrument outside Indian Indices / F&O scope",
     );
+  });
+
+  it("classifies Paper-Trading Desk rows into PASS, NO-TRADE, and OUT-OF-SCOPE", () => {
+    expect(
+      classifyPaperTradeGtfGate({
+        symbol: "NIFTY50",
+        optionSymbol: "NIFTY 22DEC 25600 CE",
+        risk_pct: 1.0,
+        sl_price: 91.92,
+      }).status,
+    ).toBe("PASS");
+
+    expect(
+      classifyPaperTradeGtfGate({
+        symbol: "RELIANCE",
+        bucket: "F&O",
+        risk_pct: 0.5,
+        sl_price: 1245.5,
+      }).status,
+    ).toBe("PASS");
+
+    expect(
+      classifyPaperTradeGtfGate({
+        symbol: "SENSEX",
+        bucket: "INDEX",
+        risk_pct: 1.0,
+        sl_price: 83000,
+      }).status,
+    ).toBe("NO-TRADE");
+
+    expect(
+      classifyPaperTradeGtfGate({
+        symbol: "TCS",
+        bucket: "F&O",
+        risk_pct: 1.5,
+        sl_price: 4100,
+      }).status,
+    ).toBe("NO-TRADE");
+
+    expect(
+      classifyPaperTradeGtfGate({
+        symbol: "BTCUSDT",
+        risk_pct: 1.0,
+        sl_price: 95000,
+      }).status,
+    ).toBe("OUT-OF-SCOPE");
+
+    expect(
+      classifyPaperTradeGtfGate({
+        symbol: "GOLD",
+        bucket: "GOLD",
+        risk_pct: 1.0,
+        sl_price: 2600,
+      }).status,
+    ).toBe("OUT-OF-SCOPE");
   });
 });

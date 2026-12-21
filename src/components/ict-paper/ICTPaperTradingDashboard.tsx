@@ -10,6 +10,10 @@ import {
   buildPaperJournalFilename,
   buildPaperJournalXlsx,
 } from "@/lib/analytics/paperJournalXlsx";
+import {
+  classifyPaperTradeGtfGate,
+  type GtfPaperTradeGateStatus,
+} from "@/lib/analytics/gtfPreTradeAlerts";
 
 export interface IctPaperTrade {
   readonly id: string;
@@ -120,6 +124,7 @@ export function ICTPaperTradingDashboard({
   const [assetFilter, setAssetFilter] = useState<string>("ALL");
   const [modelFilter, setModelFilter] = useState<string>("ALL");
   const [strategyFilter, setStrategyFilter] = useState<"ALL" | "ICT" | "SCREENER_1M">("ALL");
+  const [gtfFilter, setGtfFilter] = useState<"ALL" | GtfPaperTradeGateStatus>("ALL");
   const [expandedTradeIds, setExpandedTradeIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -209,9 +214,13 @@ export function ICTPaperTradingDashboard({
           (modelFilter === "AMD" && t.setupTag === "ICT_AMD");
         if (!matchesModel && !matchesTag) return false;
       }
+      if (gtfFilter !== "ALL") {
+        const gtf = classifyPaperTradeGtfGate(t);
+        if (gtf.status !== gtfFilter) return false;
+      }
       return true;
     });
-  }, [state?.trades, strategyFilter, assetFilter, modelFilter]);
+  }, [state?.trades, strategyFilter, assetFilter, modelFilter, gtfFilter]);
 
   const setupTagBreakdown = useMemo(() => {
     const all = state?.trades ?? [];
@@ -531,6 +540,33 @@ export function ICTPaperTradingDashboard({
                 </button>
               ))}
             </div>
+            <div className="flex items-center gap-1" role="group" aria-label="GTF gate filter">
+              {(
+                [
+                  { id: "ALL", label: "GTF: ALL" },
+                  { id: "PASS", label: "GTF PASS" },
+                  { id: "NO-TRADE", label: "NO-TRADE" },
+                  { id: "OUT-OF-SCOPE", label: "OUT-OF-SCOPE" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setGtfFilter(opt.id)}
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                    gtfFilter === opt.id
+                      ? opt.id === "PASS"
+                        ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                        : opt.id === "NO-TRADE"
+                          ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                          : "bg-zinc-500/25 text-zinc-200 border-zinc-400/40"
+                      : "bg-[#090c10] text-zinc-400 border-white/10 hover:text-zinc-200"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             <div className="flex items-center gap-1">
               {["ALL", "NIFTY50", "GOLD", "BTCUSDT"].map((sym) => (
                 <button
@@ -585,11 +621,26 @@ export function ICTPaperTradingDashboard({
                   const isExpanded = Boolean(expandedTradeIds[t.id]);
                   const isTimeOrSessionExit =
                     t.exit_reason === "TIME_EXIT" || t.exit_reason === "SESSION_EXIT";
+                  const gtfGate = classifyPaperTradeGtfGate(t);
+                  const gtfBadgeClass =
+                    gtfGate.status === "PASS"
+                      ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                      : gtfGate.status === "NO-TRADE"
+                        ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
+                        : "bg-zinc-500/15 text-zinc-400 border-white/15";
 
                   return (
                     <tr key={t.id} className="hover:bg-white/5 align-top">
                       <td className="px-3 py-2.5 font-bold text-zinc-100">
-                        <div>{t.optionSymbol ?? t.symbol}</div>
+                        <div className="flex items-center gap-1.5">
+                          <span>{t.optionSymbol ?? t.symbol}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold border whitespace-nowrap ${gtfBadgeClass}`}
+                            title={`GTF Gate: ${gtfGate.reason}`}
+                          >
+                            {gtfGate.status}
+                          </span>
+                        </div>
                         {t.optionSymbol && (
                           <div className="text-[9px] text-zinc-400 font-normal">
                             Δ{fmtNum(t.delta, 2)} · Idx SL {fmtNum(t.indexSlPoints, 1)}p · {t.lots ?? 1}L ({t.quantity} qty)
