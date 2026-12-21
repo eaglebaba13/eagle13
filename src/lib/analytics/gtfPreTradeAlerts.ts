@@ -210,3 +210,50 @@ export function classifyPaperTradeGtfGate(trade: {
     reason: "Indian scope, SL committed & risk <= 1.00%",
   };
 }
+
+export const PRIMARY_PAPER_DESK_ASSETS = ["NIFTY50"] as const;
+export const SECONDARY_OUT_OF_SCOPE_ASSETS = ["GOLD", "BTCUSDT"] as const;
+
+export interface RiskCapAuditResult {
+  readonly isInvariant: boolean;
+  readonly severity: "OK" | "WARN_RISK_CUT" | "WARN_EXCEEDS_CAP";
+  readonly badgeLabel: string | null;
+  readonly note: string | null;
+}
+
+/**
+ * Audit a trade row's risk_pct against EagleBABA's 1.00% invariant risk cap
+ * without mutating historical P&L math.
+ */
+export function getRiskCapAudit(riskPct: number): RiskCapAuditResult {
+  if (!Number.isFinite(riskPct)) {
+    return {
+      isInvariant: false,
+      severity: "WARN_EXCEEDS_CAP",
+      badgeLabel: "RISK != 1.00%",
+      note: "Invalid risk %; expected 1.00% invariant cap",
+    };
+  }
+  if (Math.abs(riskPct - 1.0) < 0.005) {
+    return {
+      isInvariant: true,
+      severity: "OK",
+      badgeLabel: null,
+      note: null,
+    };
+  }
+  if (riskPct < 1.0) {
+    return {
+      isInvariant: false,
+      severity: "WARN_RISK_CUT",
+      badgeLabel: `${riskPct.toFixed(2)}% ≠ 1.00%`,
+      note: "Non-1.00% risk (50% risk-cut governor or scaled sizing — historical P&L unchanged)",
+    };
+  }
+  return {
+    isInvariant: false,
+    severity: "WARN_EXCEEDS_CAP",
+    badgeLabel: `${riskPct.toFixed(2)}% > 1.00%`,
+    note: "Exceeds 1.00% invariant risk cap — historical P&L unchanged",
+  };
+}

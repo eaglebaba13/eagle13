@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  PRIMARY_PAPER_DESK_ASSETS,
+  SECONDARY_OUT_OF_SCOPE_ASSETS,
   classifyPaperTradeGtfGate,
   evaluateGtfGates,
   formatTelegramGtfAlert,
   formatWhatsAppGtfAlert,
+  getRiskCapAudit,
   isGtfScopeEligibleSymbol,
   type GtfPreTradeAlertPayload,
 } from "./gtfPreTradeAlerts";
@@ -171,5 +174,28 @@ describe("gtfPreTradeAlerts", () => {
         sl_price: 2600,
       }).status,
     ).toBe("OUT-OF-SCOPE");
+  });
+
+  it("isolates primary Indian asset from secondary out-of-scope feeds and audits non-1.00% risk", () => {
+    expect([...PRIMARY_PAPER_DESK_ASSETS]).toEqual(["NIFTY50"]);
+    expect([...SECONDARY_OUT_OF_SCOPE_ASSETS]).toEqual(["GOLD", "BTCUSDT"]);
+    for (const sym of PRIMARY_PAPER_DESK_ASSETS) {
+      expect(isGtfScopeEligibleSymbol(sym)).toBe(true);
+    }
+    for (const sym of SECONDARY_OUT_OF_SCOPE_ASSETS) {
+      expect(isGtfScopeEligibleSymbol(sym)).toBe(false);
+    }
+
+    expect(getRiskCapAudit(1.0)).toMatchObject({ isInvariant: true, severity: "OK", badgeLabel: null });
+    expect(getRiskCapAudit(0.5)).toMatchObject({
+      isInvariant: false,
+      severity: "WARN_RISK_CUT",
+      badgeLabel: "0.50% ≠ 1.00%",
+    });
+    expect(getRiskCapAudit(1.5)).toMatchObject({
+      isInvariant: false,
+      severity: "WARN_EXCEEDS_CAP",
+      badgeLabel: "1.50% > 1.00%",
+    });
   });
 });

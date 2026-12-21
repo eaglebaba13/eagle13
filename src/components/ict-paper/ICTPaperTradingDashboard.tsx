@@ -11,7 +11,10 @@ import {
   buildPaperJournalXlsx,
 } from "@/lib/analytics/paperJournalXlsx";
 import {
+  PRIMARY_PAPER_DESK_ASSETS,
+  SECONDARY_OUT_OF_SCOPE_ASSETS,
   classifyPaperTradeGtfGate,
+  getRiskCapAudit,
   type GtfPaperTradeGateStatus,
 } from "@/lib/analytics/gtfPreTradeAlerts";
 
@@ -125,6 +128,7 @@ export function ICTPaperTradingDashboard({
   const [modelFilter, setModelFilter] = useState<string>("ALL");
   const [strategyFilter, setStrategyFilter] = useState<"ALL" | "ICT" | "SCREENER_1M">("ALL");
   const [gtfFilter, setGtfFilter] = useState<"ALL" | GtfPaperTradeGateStatus>("ALL");
+  const [showSecondaryFeeds, setShowSecondaryFeeds] = useState(false);
   const [expandedTradeIds, setExpandedTradeIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -338,83 +342,160 @@ export function ICTPaperTradingDashboard({
         </div>
       </div>
 
-      {/* Per-Asset Live Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        {(["NIFTY50", "GOLD", "BTCUSDT"] as const).map((sym) => {
-          const m = state?.perAsset?.[sym];
-          return (
-            <div key={sym} className="p-3.5 rounded-xl bg-[#11161f] border border-white/10 space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="font-bold text-sm text-zinc-100 flex items-center gap-1.5">
-                  <Activity className="w-3.5 h-3.5 text-amber-400" />
-                  <span>{sym}</span>
-                </div>
-                <span
-                  className={`px-2 py-0.5 rounded text-[10px] border font-bold ${
-                    m?.inKillZone
-                      ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
-                      : "bg-zinc-900 text-zinc-400 border-white/10"
-                  }`}
-                >
-                  {m?.inKillZone ? "KILL ZONE ACTIVE" : "STANDBY"}
-                </span>
-              </div>
-              <div className="flex items-baseline justify-between">
-                <span className="text-lg font-bold text-zinc-100">{fmtNum(m?.price)}</span>
-                <span className="text-[10px] text-zinc-400">{m?.feedStatus ?? "CONNECTING"}</span>
-              </div>
-              <div className="text-[10px] text-zinc-500 truncate">{m?.killZoneLabel ?? "—"}</div>
-              {m?.lastGatedReason && (
-                <div className="text-[9px] text-amber-300/90 font-bold truncate" title={m.lastGatedReason}>
-                  Gate: {m.lastGatedReason}
-                </div>
-              )}
-              <div className="flex flex-wrap items-center gap-1 pt-1">
-                <span
-                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
-                    m?.amdPhase === "DISTRIBUTION"
-                      ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
-                      : m?.amdPhase === "MANIPULATION"
-                        ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
-                        : "bg-[#090c10] text-zinc-400 border-white/10"
-                  }`}
-                >
-                  AMD: {m?.amdPhase ?? "ACCUMULATION"}
-                </span>
-                <span
-                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
-                    m?.crtStatus && m.crtStatus !== "INSIDE_RANGE"
-                      ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/35"
-                      : "bg-[#090c10] text-zinc-500 border-white/10"
-                  }`}
-                >
-                  CRT: {m?.crtStatus ?? "INSIDE_RANGE"}
-                </span>
-                {m?.ifvgActive && (
-                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold border bg-purple-500/15 text-purple-300 border-purple-500/35">
-                    IFVG TRIGGER
+      {/* Primary Indian Index Live Card (GTF Scope) */}
+      <div className="space-y-3">
+        <div className="grid grid-cols-1 gap-3">
+          {PRIMARY_PAPER_DESK_ASSETS.map((sym) => {
+            const m = state?.perAsset?.[sym];
+            return (
+              <div key={sym} className="p-3.5 rounded-xl bg-[#11161f] border border-white/10 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-sm text-zinc-100 flex items-center gap-2">
+                    <Activity className="w-3.5 h-3.5 text-amber-400" />
+                    <span>{sym}</span>
+                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold border bg-emerald-500/15 text-emerald-300 border-emerald-500/35">
+                      PRIMARY GTF SCOPE
+                    </span>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] border font-bold ${
+                      m?.inKillZone
+                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                        : "bg-zinc-900 text-zinc-400 border-white/10"
+                    }`}
+                  >
+                    {m?.inKillZone ? "KILL ZONE ACTIVE" : "STANDBY"}
                   </span>
+                </div>
+                <div className="flex items-baseline justify-between">
+                  <span className="text-lg font-bold text-zinc-100">{fmtNum(m?.price)}</span>
+                  <span className="text-[10px] text-zinc-400">{m?.feedStatus ?? "CONNECTING"}</span>
+                </div>
+                <div className="text-[10px] text-zinc-500 truncate">{m?.killZoneLabel ?? "—"}</div>
+                {m?.lastGatedReason && (
+                  <div className="text-[9px] text-amber-300/90 font-bold truncate" title={m.lastGatedReason}>
+                    Gate: {m.lastGatedReason}
+                  </div>
                 )}
+                <div className="flex flex-wrap items-center gap-1 pt-1">
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                      m?.amdPhase === "DISTRIBUTION"
+                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                        : m?.amdPhase === "MANIPULATION"
+                          ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
+                          : "bg-[#090c10] text-zinc-400 border-white/10"
+                    }`}
+                  >
+                    AMD: {m?.amdPhase ?? "ACCUMULATION"}
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                      m?.crtStatus && m.crtStatus !== "INSIDE_RANGE"
+                        ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/35"
+                        : "bg-[#090c10] text-zinc-500 border-white/10"
+                    }`}
+                  >
+                    CRT: {m?.crtStatus ?? "INSIDE_RANGE"}
+                  </span>
+                  {m?.ifvgActive && (
+                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold border bg-purple-500/15 text-purple-300 border-purple-500/35">
+                      IFVG TRIGGER
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/5 text-[10px]">
+                  <div>
+                    <span className="text-zinc-500 block">OPEN / CLOSED</span>
+                    <strong className="text-zinc-200">{m?.openTrades ?? 0} / {m?.closedTrades ?? 0}</strong>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500 block">WIN RATE</span>
+                    <strong className="text-cyan-300">{fmtNum(m?.winRatePct ?? 0, 1)}%</strong>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500 block">REALIZED P&amp;L</span>
+                    <strong className={(m?.realizedPnl ?? 0) >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                      {fmtNum(m?.realizedPnl ?? 0)}
+                    </strong>
+                  </div>
+                </div>
               </div>
-              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/5 text-[10px]">
-                <div>
-                  <span className="text-zinc-500 block">OPEN / CLOSED</span>
-                  <strong className="text-zinc-200">{m?.openTrades ?? 0} / {m?.closedTrades ?? 0}</strong>
-                </div>
-                <div>
-                  <span className="text-zinc-500 block">WIN RATE</span>
-                  <strong className="text-cyan-300">{fmtNum(m?.winRatePct ?? 0, 1)}%</strong>
-                </div>
-                <div>
-                  <span className="text-zinc-500 block">REALIZED P&amp;L</span>
-                  <strong className={(m?.realizedPnl ?? 0) >= 0 ? "text-emerald-300" : "text-rose-300"}>
-                    {fmtNum(m?.realizedPnl ?? 0)}
-                  </strong>
-                </div>
-              </div>
+            );
+          })}
+        </div>
+
+        {/* Secondary / Out-of-Scope Feeds Drawer (Collapsed by default) */}
+        <div className="rounded-xl bg-[#11161f] border border-white/10 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowSecondaryFeeds((prev) => !prev)}
+            className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-white/5 cursor-pointer"
+            aria-expanded={showSecondaryFeeds}
+          >
+            <div className="flex flex-wrap items-center gap-2 text-[10px]">
+              <span className="px-1.5 py-0.5 rounded font-bold border bg-zinc-500/15 text-zinc-300 border-white/15">
+                OUT-OF-SCOPE / SECONDARY FEEDS
+              </span>
+              <span className="text-zinc-400">
+                GOLD &amp; BTCUSDT (excluded from GTF Indian option-buying scope)
+              </span>
             </div>
-          );
-        })}
+            <span className="text-[10px] font-bold text-cyan-300 whitespace-nowrap">
+              {showSecondaryFeeds ? "Hide ▲" : "Show ▼"}
+            </span>
+          </button>
+          {showSecondaryFeeds && (
+            <div className="p-3 pt-1 grid grid-cols-1 md:grid-cols-2 gap-3 border-t border-white/5">
+              {SECONDARY_OUT_OF_SCOPE_ASSETS.map((sym) => {
+                const m = state?.perAsset?.[sym];
+                return (
+                  <div key={sym} className="p-3 rounded-xl bg-[#090c10] border border-white/10 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <div className="font-bold text-sm text-zinc-200 flex items-center gap-1.5">
+                        <Activity className="w-3.5 h-3.5 text-zinc-400" />
+                        <span>{sym}</span>
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold border bg-zinc-500/15 text-zinc-400 border-white/15">
+                          OUT-OF-SCOPE
+                        </span>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] border font-bold ${
+                          m?.inKillZone
+                            ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                            : "bg-zinc-900 text-zinc-400 border-white/10"
+                        }`}
+                      >
+                        {m?.inKillZone ? "KILL ZONE ACTIVE" : "STANDBY"}
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between">
+                      <span className="text-base font-bold text-zinc-200">{fmtNum(m?.price)}</span>
+                      <span className="text-[10px] text-zinc-500">{m?.feedStatus ?? "CONNECTING"}</span>
+                    </div>
+                    <div className="text-[10px] text-zinc-500 truncate">{m?.killZoneLabel ?? "—"}</div>
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/5 text-[10px]">
+                      <div>
+                        <span className="text-zinc-500 block">OPEN / CLOSED</span>
+                        <strong className="text-zinc-300">{m?.openTrades ?? 0} / {m?.closedTrades ?? 0}</strong>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500 block">WIN RATE</span>
+                        <strong className="text-cyan-300">{fmtNum(m?.winRatePct ?? 0, 1)}%</strong>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500 block">REALIZED P&amp;L</span>
+                        <strong className={(m?.realizedPnl ?? 0) >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                          {fmtNum(m?.realizedPnl ?? 0)}
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Equity Curve */}
@@ -681,7 +762,28 @@ export function ICTPaperTradingDashboard({
                           {t.tp1Price != null ? ` (TP1: ${fmtNum(t.tp1Price)})` : ""}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5">{fmtNum(t.risk_pct, 2)}%</td>
+                      <td className="px-3 py-2.5">
+                        {(() => {
+                          const riskAudit = getRiskCapAudit(t.risk_pct);
+                          return (
+                            <div className="space-y-1">
+                              <div>{fmtNum(t.risk_pct, 2)}%</div>
+                              {!riskAudit.isInvariant && riskAudit.badgeLabel && (
+                                <span
+                                  className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-bold border whitespace-nowrap ${
+                                    riskAudit.severity === "WARN_EXCEEDS_CAP"
+                                      ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
+                                      : "bg-amber-500/15 text-amber-300 border-amber-500/35"
+                                  }`}
+                                  title={riskAudit.note ?? undefined}
+                                >
+                                  {riskAudit.badgeLabel}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </td>
                       <td className="px-3 py-2.5">
                         <span
                           className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
