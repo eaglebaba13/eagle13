@@ -268,7 +268,7 @@ export function ICTPaperTradingDashboard({
   };
 
   return (
-    <div className="space-y-4 font-mono text-xs text-zinc-200 tabular-nums">
+    <div className="w-full max-w-none space-y-4 font-mono text-xs text-zinc-200 tabular-nums">
       {/* Header Bar */}
       <div className="p-4 rounded-xl bg-[#11161f] border border-white/10 flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -585,9 +585,9 @@ export function ICTPaperTradingDashboard({
             </div>
           </div>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left whitespace-nowrap text-[11px]">
-            <thead className="bg-[#141b26] text-zinc-400 text-[10px]">
+        <div className="w-full overflow-x-auto">
+          <table className="w-full min-w-[1160px] text-left text-[11px]">
+            <thead className="bg-[#141b26] text-zinc-400 text-[10px] whitespace-nowrap">
               <tr>
                 <th className="px-3 py-2">SYMBOL</th>
                 <th className="px-3 py-2">MODEL / DIR</th>
@@ -596,7 +596,7 @@ export function ICTPaperTradingDashboard({
                 <th className="px-3 py-2">RISK %</th>
                 <th className="px-3 py-2">STATUS</th>
                 <th className="px-3 py-2 text-right">GROSS / NET P&amp;L</th>
-                <th className="px-3 py-2">TRADE LOGIC &amp; EXIT RULE</th>
+                <th className="px-3 py-2 min-w-[300px]">TRADE LOGIC &amp; EXIT RULE</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
@@ -710,7 +710,7 @@ export function ICTPaperTradingDashboard({
                           {estCharges === 0 ? " (0 bps)" : " (est.)"}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 text-zinc-300 whitespace-normal min-w-[260px] max-w-md text-[10px] leading-relaxed">
+                      <td className="px-3 py-2.5 text-zinc-300 whitespace-normal min-w-[300px] text-[10px] leading-relaxed break-words">
                         <div>
                           <span className="text-zinc-500 font-bold uppercase text-[9px]">Trigger: </span>
                           <span>{logic.setupTrigger}</span>
