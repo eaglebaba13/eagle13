@@ -8,6 +8,27 @@ import {
   UpstoxHttpClient,
   redactUpstoxMessage,
 } from "../provider-foundation/upstox/upstox-http.server";
+import {
+  SharedUpstoxRelayCache,
+  type RelayCacheStats,
+} from "../provider-foundation/upstox/shared-relay-cache";
+
+/**
+ * Endpoint-specific TTL for Upstox `v2/option/contract` expiry lists (5 min).
+ * Expiry calendars are stable intraday; caching avoids redundant contract lookups
+ * on every option-chain snapshot request.
+ */
+export const OPTION_CONTRACT_EXPIRY_TTL_MS = 300_000;
+
+const optionContractExpiryRelayCache = new SharedUpstoxRelayCache(OPTION_CONTRACT_EXPIRY_TTL_MS);
+
+export function getOptionContractExpiryRelayStats(): RelayCacheStats {
+  return optionContractExpiryRelayCache.getStats();
+}
+
+export function _resetOptionContractExpiryRelayCache(): void {
+  optionContractExpiryRelayCache.clear();
+}
 import type {
   OptionChainProvider,
   OptionChainRequest,
@@ -95,22 +116,50 @@ function legFromUpstox(leg: UpstoxLeg | undefined) {
 export class UpstoxOptionChainProvider implements OptionChainProvider {
   public readonly id = "UPSTOX";
   private readonly http: UpstoxHttpClient;
+  private readonly useSharedExpiryCache: boolean;
 
   constructor(http?: UpstoxHttpClient) {
     this.http = http ?? new UpstoxHttpClient();
+    this.useSharedExpiryCache = http === undefined;
   }
 
   async listExpiries(underlying: OptionUnderlying): Promise<readonly string[]> {
     const instrumentKey = resolveOptionChainInstrumentKey(underlying);
     if (!instrumentKey) return [];
-    const res = await this.http.request<{
-      data?: { expiries?: string[] } | Array<{ expiry?: string }>;
-    }>({
-      path: "v2/option/contract",
-      query: { instrument_key: instrumentKey },
-    });
-    if (!res.ok) return [];
-    return extractExpiries(res.data?.data);
+
+    const fetchExpiries = async (): Promise<readonly string[]> => {
+      const res = await this.http.request<{
+        data?: { expiries?: string[] } | Array<{ expiry?: string }>;
+      }>({
+        path: "v2/option/contract",
+        query: { instrument_key: instrumentKey },
+      });
+      if (!res.ok) return [];
+      return extractExpiries(res.data?.data);
+    };
+
+    // Bypass shared cache when a caller/test explicitly injects a custom HTTP client.
+    if (!this.useSharedExpiryCache) {
+      return fetchExpiries();
+    }
+
+    const relayed = await optionContractExpiryRelayCache.getOrFetch<readonly string[]>(
+      {
+        endpoint: "v2/option/contract",
+        instrument: instrumentKey,
+      },
+      async () => ({
+        data: await fetchExpiries(),
+        provider: this.id,
+        sourceTimestamp: new Date().toISOString(),
+      }),
+      {
+        ttlMs: OPTION_CONTRACT_EXPIRY_TTL_MS,
+        shouldCache: (entry) => Boolean(entry.data && entry.data.length > 0),
+      },
+    );
+
+    return relayed.data ?? [];
   }
 
   async fetchSnapshot(req: OptionChainRequest): Promise<OptionChainResult> {

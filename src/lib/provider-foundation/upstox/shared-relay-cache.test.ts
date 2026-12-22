@@ -147,4 +147,47 @@ describe("SharedUpstoxRelayCache", () => {
     expect(res.data).toBeNull();
     expect(res.metadata.provider).toBe("UPSTOX");
   });
+
+  it("respects shouldCache=false for failed payloads and records accurate relay stats", async () => {
+    const cache = new SharedUpstoxRelayCache(10_000);
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce({ data: { ok: false }, provider: "UPSTOX" })
+      .mockResolvedValueOnce({ data: { ok: true }, provider: "UPSTOX" });
+
+    // First call: failure -> skippedCache=1, NOT cached
+    const r1 = await cache.getOrFetch<{ readonly ok: boolean }>(
+      { endpoint: "v2/option/chain", instrument: "NIFTY" },
+      fetcher,
+      { nowMs: 1_000, shouldCache: (e) => Boolean(e.data?.ok) },
+    );
+    expect(r1.data?.ok).toBe(false);
+    expect(cache.size()).toBe(0);
+
+    // Retry succeeds and IS cached
+    const r2 = await cache.getOrFetch<{ readonly ok: boolean }>(
+      { endpoint: "v2/option/chain", instrument: "NIFTY" },
+      fetcher,
+      { nowMs: 1_500, shouldCache: (e) => Boolean(e.data?.ok) },
+    );
+    expect(r2.data?.ok).toBe(true);
+    expect(cache.size()).toBe(1);
+
+    // Subsequent call within TTL hits cache
+    const r3 = await cache.getOrFetch<{ readonly ok: boolean }>(
+      { endpoint: "v2/option/chain", instrument: "NIFTY" },
+      fetcher,
+      { nowMs: 2_000, shouldCache: (e) => Boolean(e.data?.ok) },
+    );
+    expect(r3.metadata.cacheHit).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    expect(cache.getStats()).toEqual({
+      hits: 1,
+      misses: 2,
+      inFlightDedupes: 0,
+      skippedCache: 1,
+      errors: 0,
+    });
+  });
 });
