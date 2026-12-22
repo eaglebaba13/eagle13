@@ -50,6 +50,11 @@ export interface GtfPreTradeAlertPayload {
     telegram: boolean;
     whatsapp: boolean;
   };
+  parityStatus?: "OK" | "STALE_CHAIN" | "PRE_0920_UNSETTLED";
+  ltpTimestamp?: string;
+  source?: string;
+  setupInvalidated?: boolean;
+  invalidationReason?: string;
 }
 
 const EXCLUDED_NON_INDIAN_PREFIXES = ["BTC", "ETH", "GOLD", "XAU", "SILVER", "XAG", "PAXG"] as const;
@@ -81,6 +86,20 @@ export function evaluateGtfGates(payload: GtfPreTradeAlertPayload): GtfPreTradeA
   if (!payload.gates.ivAndSpread.passed) {
     reasons.push("IV rank or bid-ask spread failed");
   }
+  if (payload.parityStatus && payload.parityStatus !== "OK") {
+    reasons.push(
+      payload.parityStatus === "STALE_CHAIN"
+        ? "STALE_CHAIN: option chain/spot parity stale"
+        : "PRE_0920_UNSETTLED: awaiting 09:20 IST settlement",
+    );
+  }
+  if (payload.setupInvalidated) {
+    reasons.push(
+      payload.invalidationReason
+        ? `INVALIDATED: ${payload.invalidationReason}`
+        : "INVALIDATED: setup breached invalidation level",
+    );
+  }
   if (!payload.gates.riskAndInvalidation.passed) {
     reasons.push("Invalidation / SL not pre-committed");
   }
@@ -108,9 +127,18 @@ function formatContractLabel(instrument: GtfPreTradeAlertPayload["instrument"]):
     .join(" ");
 }
 
+function resolveAlertPrefix(p: GtfPreTradeAlertPayload): string {
+  if (p.setupInvalidated) return "[INVALIDATED] ";
+  if (p.parityStatus === "STALE_CHAIN") return "[STALE_CHAIN] ";
+  if (p.parityStatus === "PRE_0920_UNSETTLED") return "[STALE_CHAIN] ";
+  if (p.gates.noTradeGate.decision !== "PASS") return "[NO-TRADE] ";
+  return "";
+}
+
 export function formatTelegramGtfAlert(raw: GtfPreTradeAlertPayload): string {
   const p = evaluateGtfGates(raw);
   const contract = formatContractLabel(p.instrument);
+  const prefix = resolveAlertPrefix(p);
 
   const gateStatus =
     p.gates.noTradeGate.decision === "PASS"
@@ -118,7 +146,7 @@ export function formatTelegramGtfAlert(raw: GtfPreTradeAlertPayload): string {
       : `NO-TRADE: ${p.gates.noTradeGate.reasons.join("; ")}`;
 
   return [
-    `🦅 EAGLEBABA GTF CHECKLIST | ${contract}`,
+    `${prefix}🦅 EAGLEBABA GTF CHECKLIST | ${contract}`,
     `Mode: PAPER ONLY (Live Execution: DISABLED) | Risk: ${p.invariantRiskPct.toFixed(2)}%`,
     `1. Zone/Dir: ${p.gates.directionAndZone.htfZone} | ${p.gates.directionAndZone.bias}`,
     `2. Move/Time: ${p.gates.expectedMoveAndTime.expectedMovePts} pts in ${p.gates.expectedMoveAndTime.window}`,
@@ -131,6 +159,7 @@ export function formatTelegramGtfAlert(raw: GtfPreTradeAlertPayload): string {
 export function formatWhatsAppGtfAlert(raw: GtfPreTradeAlertPayload): string {
   const p = evaluateGtfGates(raw);
   const contract = formatContractLabel(p.instrument);
+  const prefix = resolveAlertPrefix(p);
 
   const execText =
     p.gates.noTradeGate.decision === "PASS"
@@ -138,7 +167,7 @@ export function formatWhatsAppGtfAlert(raw: GtfPreTradeAlertPayload): string {
       : `NO TRADE (${p.gates.noTradeGate.reasons.join(", ")})`;
 
   return [
-    "*EagleBABA GTF Pre-Trade Alert*",
+    `${prefix}*EagleBABA GTF Pre-Trade Alert*`,
     `Instrument: *${contract}* (Paper Desk)`,
     `Scope: Indian Indices / Non-Ban F&O | Risk: *${p.invariantRiskPct.toFixed(2)}%*`,
     `Zone & Bias: ${p.gates.directionAndZone.htfZone} — ${p.gates.directionAndZone.bias}`,

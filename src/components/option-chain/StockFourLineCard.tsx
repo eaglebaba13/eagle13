@@ -200,7 +200,7 @@ export function StockFourLineCard({
                   <span className="font-bold text-emerald-400">₹{bullishTarget2.toFixed(2)}</span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-zinc-400">Stop Loss (Max Pain):</span>
+                  <span className="text-zinc-400">Stop Loss (Next Strike Reversal):</span>
                   <span className="font-bold text-rose-400">₹{bullishSl.toFixed(2)}</span>
                 </div>
               </div>
@@ -238,7 +238,7 @@ export function StockFourLineCard({
                   <span className="font-bold text-rose-400">₹{bearishTarget2.toFixed(2)}</span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-zinc-400">Stop Loss (Max Pain):</span>
+                  <span className="text-zinc-400">Stop Loss (Next Strike Reversal):</span>
                   <span className="font-bold text-rose-400">₹{bearishSl.toFixed(2)}</span>
                 </div>
               </div>

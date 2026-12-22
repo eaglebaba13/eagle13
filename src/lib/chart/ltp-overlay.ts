@@ -41,7 +41,12 @@ export function calculatorUnderlying(symbol: string): string {
 }
 
 /** Presentation only: prices and scenario rules come directly from the calculator RPCs. */
-export function buildLtpChartLevels(data: LtpCalculatorOutput | null, fourLine?: Pick<StockFourLineLevels, "p2" | "p1" | "c1" | "c2"> | null): LtpChartLevel[] {
+export function buildLtpChartLevels(
+  data: LtpCalculatorOutput | null,
+  fourLine?: Pick<StockFourLineLevels, "p2" | "p1" | "c1" | "c2"> | null,
+  options?: { readonly suppressed?: boolean },
+): LtpChartLevel[] {
+  if (options?.suppressed) return [];
   const shifting = buildShiftingChartLevels(data);
   if (fourLine) return [
     { id: "p2", name: "P2 Strong Resistance", price: fourLine.p2, color: "#EF4444", dash: true },
@@ -57,7 +62,7 @@ export function buildLtpChartLevels(data: LtpCalculatorOutput | null, fourLine?:
     ...(levels.sModerate !== levels.eos ? [{ id: "s-mod", name: "S-MOD Safe Buy", price: levels.sModerate, color: "#10B981", dash: true }] : []),
     { id: "eor", name: `EOR Resistance (${levels.resistanceStrike} CE)`, price: levels.eor, color: "#F87171" },
     ...(levels.rModerate !== levels.eor ? [{ id: "r-mod", name: "R-MOD Safe Sell", price: levels.rModerate, color: "#F43F5E", dash: true }] : []),
-    { id: "max-pain", name: "Max Pain SL / EOS-1", price: levels.maxPainSl, color: "#F59E0B", dash: true },
+    { id: "max-pain", name: "Next Strike Reversal (EOS-1)", price: levels.maxPainSl, color: "#F59E0B", dash: true },
     { id: "max-gain", name: "Max Gain TP", price: levels.maxGainTarget, color: "#38BDF8", dash: true },
     ...shifting,
   ].filter((level) => Number.isFinite(level.price) && level.price > 0);

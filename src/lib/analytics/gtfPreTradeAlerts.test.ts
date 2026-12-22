@@ -266,4 +266,22 @@ describe("gtfPreTradeAlerts", () => {
     expect(getKillZoneLabel({ kzEnforced: false })).toBe("KZ: bypassed");
     expect(getKillZoneLabel({ strategy: "SCREENER_1M" })).toBe("KZ: bypassed");
   });
+
+  it("prefixes STALE_CHAIN and INVALIDATED alerts and forces NO_TRADE", () => {
+    const stale = { ...createSamplePayload(), parityStatus: "STALE_CHAIN" as const };
+    const staleEval = evaluateGtfGates(stale);
+    expect(staleEval.gates.noTradeGate.decision).toBe("NO_TRADE");
+    expect(formatTelegramGtfAlert(stale)).toMatch(/^\[STALE_CHAIN\] /);
+    expect(formatWhatsAppGtfAlert(stale)).toMatch(/^\[STALE_CHAIN\] /);
+
+    const inv = {
+      ...createSamplePayload(),
+      setupInvalidated: true,
+      invalidationReason: "Spot reclaimed EOR",
+    };
+    const invEval = evaluateGtfGates(inv);
+    expect(invEval.gates.noTradeGate.decision).toBe("NO_TRADE");
+    expect(formatTelegramGtfAlert(inv)).toMatch(/^\[INVALIDATED\] /);
+    expect(formatWhatsAppGtfAlert(inv)).toMatch(/^\[INVALIDATED\] /);
+  });
 });

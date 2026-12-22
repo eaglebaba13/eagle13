@@ -555,7 +555,7 @@ function LtpCalculatorPage() {
 
                 {/* Max Pain / Stop Loss */}
                 <div className="p-3 rounded-xl bg-zinc-900 border border-zinc-800">
-                  <div className="text-[10px] text-amber-400 font-bold">MAX PAIN (SL)</div>
+                  <div className="text-[10px] text-amber-400 font-bold">NEXT STRIKE REVERSAL (SL)</div>
                   <div className="text-lg font-black text-rose-400 mt-0.5">
                     {ltpData?.currencySymbol ?? "₹"}{activeLevels.maxPainSl.toFixed(2)}
                   </div>
