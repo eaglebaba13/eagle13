@@ -38,11 +38,59 @@ ASSETS = ("NIFTY50", "GOLD", "BTCUSDT")
 NIFTY_LOT_SIZE = 65
 NIFTY_STALE_MAX_SEC = 120.0
 DEFAULT_MAX_HOLD_MINUTES = 240
+DEFAULT_NO_ENTRY_AFTER_IST = "15:00"
+DEFAULT_SQUARE_OFF_TIME_IST = "15:25"
 DEFAULT_REENTRY_COOLDOWN_MINUTES = 15
 DEFAULT_NOTIONAL_FEE_BPS = 4.0
 DEFAULT_HOLDING_ROLLOVER_BPS_8H = 1.0
 DEFAULT_INDIAN_FNO_FEE_BPS = 5.0
 RAW_INDEX_SYMBOLS = {"SENSEX", "NIFTY50", "NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"}
+OUT_OF_SCOPE_PREFIXES = ("BTC", "ETH", "GOLD", "XAU", "SILVER", "XAG", "PAXG")
+
+
+def parse_hhmm_ist(value: str, fallback: tuple[int, int] = (15, 25)) -> tuple[int, int]:
+    raw = (value or "").strip()
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", raw)
+    if not m:
+        return fallback
+    hh, mm = int(m.group(1)), int(m.group(2))
+    if 0 <= hh <= 23 and 0 <= mm <= 59:
+        return hh, mm
+    return fallback
+
+
+def is_after_no_entry_after(dt: datetime, no_entry_after_ist: str = DEFAULT_NO_ENTRY_AFTER_IST) -> bool:
+    ist_dt = _as_ist(dt)
+    hh, mm = parse_hhmm_ist(no_entry_after_ist, (15, 0))
+    return (ist_dt.hour * 60 + ist_dt.minute) >= (hh * 60 + mm)
+
+
+def compute_effective_exit_at_ist(
+    opened_at: datetime,
+    max_hold_minutes: int,
+    square_off_time_ist: str = DEFAULT_SQUARE_OFF_TIME_IST,
+    is_nse_session: bool = True,
+) -> datetime:
+    """exitAt = min(entryTime + maxHoldMinutes, squareOffTime) for NSE intraday sessions."""
+    start_dt = _as_ist(opened_at)
+    hold_deadline = start_dt + timedelta(minutes=max(1, int(max_hold_minutes)))
+    if not is_nse_session:
+        return hold_deadline
+    sq_h, sq_m = parse_hhmm_ist(square_off_time_ist, (15, 25))
+    sq_dt = start_dt.replace(hour=sq_h, minute=sq_m, second=0, microsecond=0)
+    if start_dt >= sq_dt:
+        return start_dt
+    return min(hold_deadline, sq_dt)
+
+
+def is_symbol_in_gtf_scope(symbol: str, bucket: Optional[str] = None) -> bool:
+    b = (bucket or "").strip().upper()
+    if b in ("BTC", "GOLD", "SILVER", "CRYPTO", "COMMODITY"):
+        return False
+    s = (symbol or "").strip().upper()
+    if not s:
+        return False
+    return not any(s.startswith(p) for p in OUT_OF_SCOPE_PREFIXES)
 
 
 def _env_float(name: str, default: float) -> float:
@@ -86,6 +134,105 @@ def compute_hold_minutes(
     return max(0, int((end_dt - start_dt).total_seconds() // 60))
 
 
+def compute_charge_breakdown(
+    symbol: str,
+    entry_price: float,
+    exit_price: Optional[float],
+    quantity: float,
+    direction: str = "LONG",
+    hold_minutes: int = 0,
+    fee_bps: Optional[float] = None,
+    rollover_bps_8h: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Transparent per-order charge schedule:
+    - Indian F&O / Options: Brokerage (₹20/order x 2), STT (0.0625% sell side),
+      Exchange txn (0.0495% turnover), SEBI (₹10/cr turnover),
+      GST (18% on brokerage+exch+SEBI), Stamp duty (0.003% buy side).
+    - Crypto / Gold: notional taker fee bps/side x 2 + rollover bps/8h.
+    Never mutates raw gross P&L math.
+    """
+    qty = max(0.0, float(quantity))
+    ep = max(0.0, float(entry_price))
+    xp = max(0.0, float(exit_price if exit_price is not None and exit_price > 0 else entry_price))
+    is_long = str(direction).upper() != "SHORT"
+    buy_val = (ep if is_long else xp) * qty
+    sell_val = (xp if is_long else ep) * qty
+    turnover = buy_val + sell_val
+
+    if qty <= 0.0 or turnover <= 0.0:
+        return {
+            "total": 0.0,
+            "brokerage": 0.0,
+            "stt": 0.0,
+            "exchangeCharges": 0.0,
+            "sebi": 0.0,
+            "gst": 0.0,
+            "stamp": 0.0,
+            "rollover": 0.0,
+            "formula": "No notional turnover",
+            "label": "0.00 (no turnover)",
+        }
+
+    if symbol not in ("BTCUSDT", "GOLD"):
+        brokerage = round(40.0, 2)  # ₹20 buy + ₹20 sell
+        stt = round(sell_val * 0.000625, 2)  # 0.0625% on sell side
+        exchange_charges = round(turnover * 0.000495, 2)  # 0.0495% on turnover
+        sebi = round(turnover * 0.000001, 2)  # ₹10 per crore
+        gst = round((brokerage + exchange_charges + sebi) * 0.18, 2)  # 18% GST
+        stamp = round(buy_val * 0.00003, 2)  # 0.003% on buy side
+        total = round(brokerage + stt + exchange_charges + sebi + gst + stamp, 2)
+        formula = (
+            f"Brokerage ₹{brokerage:.2f} (₹20×2) + STT ₹{stt:.2f} (0.0625% sell) + "
+            f"Exch ₹{exchange_charges:.2f} (0.0495% turnover) + SEBI ₹{sebi:.2f} (₹10/cr) + "
+            f"GST ₹{gst:.2f} (18% on brok+exch+SEBI) + Stamp ₹{stamp:.2f} (0.003% buy)"
+        )
+        return {
+            "total": total,
+            "brokerage": brokerage,
+            "stt": stt,
+            "exchangeCharges": exchange_charges,
+            "sebi": sebi,
+            "gst": gst,
+            "stamp": stamp,
+            "rollover": 0.0,
+            "formula": formula,
+            "label": "NSE per-order schedule (est.)",
+        }
+
+    f_bps = fee_bps if fee_bps is not None else _env_float("PAPER_NOTIONAL_FEE_BPS", DEFAULT_NOTIONAL_FEE_BPS)
+    r_bps = rollover_bps_8h if rollover_bps_8h is not None else _env_float("PAPER_HOLDING_ROLLOVER_BPS_8H", DEFAULT_HOLDING_ROLLOVER_BPS_8H)
+    if f_bps <= 0.0 and r_bps <= 0.0:
+        return {
+            "total": 0.0,
+            "brokerage": 0.0,
+            "stt": 0.0,
+            "exchangeCharges": 0.0,
+            "sebi": 0.0,
+            "gst": 0.0,
+            "stamp": 0.0,
+            "rollover": 0.0,
+            "formula": "0.00 (0 bps cfg)",
+            "label": "0.00 (0 bps cfg)",
+        }
+    brokerage = round(turnover * (max(0.0, f_bps) / 10_000.0), 2)
+    rollover = round((ep * qty) * (max(0.0, float(hold_minutes)) / 480.0) * (max(0.0, r_bps) / 10_000.0), 2)
+    total = round(brokerage + rollover, 2)
+    formula = f"Brokerage/Fee ₹{brokerage:.2f} ({f_bps:.1f}bps/side × turnover) + Rollover ₹{rollover:.2f} ({r_bps:.1f}bps/8h × {hold_minutes}m)"
+    return {
+        "total": total,
+        "brokerage": brokerage,
+        "stt": 0.0,
+        "exchangeCharges": 0.0,
+        "sebi": 0.0,
+        "gst": 0.0,
+        "stamp": 0.0,
+        "rollover": rollover,
+        "formula": formula,
+        "label": f"Est. paper assumption ({f_bps:.1f}bps/side + {r_bps:.1f}bps/8h)",
+    }
+
+
 def compute_estimated_charges(
     symbol: str,
     entry_price: float,
@@ -93,33 +240,20 @@ def compute_estimated_charges(
     hold_minutes: int,
     fee_bps: Optional[float] = None,
     rollover_bps_8h: Optional[float] = None,
+    exit_price: Optional[float] = None,
+    direction: str = "LONG",
 ) -> tuple[float, str]:
-    """
-    Transparent estimated holding/notional charge calculation for BTCUSDT & GOLD.
-    Defaults to conservative paper assumptions (4.0 bps/side notional fee + 1.0 bps/8h rollover)
-    and can be overridden via PAPER_NOTIONAL_FEE_BPS / PAPER_HOLDING_ROLLOVER_BPS_8H.
-    Never distorts raw gross P&L math.
-    """
-    f_bps = fee_bps if fee_bps is not None else _env_float("PAPER_NOTIONAL_FEE_BPS", DEFAULT_NOTIONAL_FEE_BPS)
-    r_bps = rollover_bps_8h if rollover_bps_8h is not None else _env_float("PAPER_HOLDING_ROLLOVER_BPS_8H", DEFAULT_HOLDING_ROLLOVER_BPS_8H)
-
-    if symbol not in ("BTCUSDT", "GOLD"):
-        in_bps = fee_bps if fee_bps is not None else _env_float("PAPER_INDIAN_FNO_FEE_BPS", DEFAULT_INDIAN_FNO_FEE_BPS)
-        notional = max(0.0, float(entry_price) * float(quantity))
-        if notional <= 0.0 or in_bps <= 0.0:
-            return 0.0, "0.00 (0 bps cfg)"
-        charges = round(notional * ((2.0 * max(0.0, in_bps)) / 10_000.0), 2)
-        return charges, f"Est. Indian F&O/equity charges ({in_bps:.1f}bps/side)"
-
-    notional = max(0.0, float(entry_price) * float(quantity))
-    if notional <= 0.0 or (f_bps <= 0.0 and r_bps <= 0.0):
-        return 0.0, "0.00 (0 bps cfg)"
-
-    round_trip_fee_rate = (2.0 * max(0.0, f_bps)) / 10_000.0
-    rollover_rate = (max(0.0, float(hold_minutes)) / 480.0) * (max(0.0, r_bps) / 10_000.0)
-    charges = round(notional * (round_trip_fee_rate + rollover_rate), 2)
-    label = f"Est. paper assumption ({f_bps:.1f}bps/side + {r_bps:.1f}bps/8h)"
-    return charges, label
+    bd = compute_charge_breakdown(
+        symbol=symbol,
+        entry_price=entry_price,
+        exit_price=exit_price,
+        quantity=quantity,
+        direction=direction,
+        hold_minutes=hold_minutes,
+        fee_bps=fee_bps,
+        rollover_bps_8h=rollover_bps_8h,
+    )
+    return float(bd["total"]), str(bd["label"])
 
 
 def now_ist() -> datetime:
@@ -237,6 +371,12 @@ class PaperTrade:
     bucket: Optional[str] = None
     tp1_price: Optional[float] = None
     trail_mode: Optional[str] = None
+    entry_bar_index: Optional[int] = None
+    exit_bar_index: Optional[int] = None
+    entry_bar_time_ms: Optional[int] = None
+    exit_bar_time_ms: Optional[int] = None
+    risk_reason: Optional[str] = None
+    kz_enforced: bool = True
 
     def to_dict(
         self,
@@ -246,14 +386,18 @@ class PaperTrade:
     ) -> Dict[str, Any]:
         hold_minutes = compute_hold_minutes(self.opened_at, self.closed_at, reference_now)
         gross_pnl = round(float(self.pnl), 2)
-        est_charges, charges_label = compute_estimated_charges(
+        charge_breakdown = compute_charge_breakdown(
             self.symbol,
             self.entry_price,
+            self.exit_price,
             self.quantity,
-            hold_minutes,
+            direction=self.direction,
+            hold_minutes=hold_minutes,
             fee_bps=fee_bps,
             rollover_bps_8h=rollover_bps_8h,
         )
+        est_charges = float(charge_breakdown["total"])
+        charges_label = str(charge_breakdown["label"])
         net_pnl = round(gross_pnl - est_charges, 2)
         d = asdict(self)
         d.update(
@@ -272,11 +416,20 @@ class PaperTrade:
                 "ifvgActive": self.ifvg_active,
                 "tp1Price": self.tp1_price,
                 "trailMode": self.trail_mode,
+                "entryBarIndex": self.entry_bar_index,
+                "exitBarIndex": self.exit_bar_index,
+                "entryBarTimeMs": self.entry_bar_time_ms,
+                "exitBarTimeMs": self.exit_bar_time_ms,
+                "riskReason": self.risk_reason,
+                "kzEnforced": self.kz_enforced,
+                "kzLabel": "KZ: enforced" if self.kz_enforced else "KZ: bypassed",
+                "inScope": is_symbol_in_gtf_scope(self.symbol, self.bucket),
                 "holdMinutes": hold_minutes,
                 "grossPnl": gross_pnl,
                 "estimatedCharges": est_charges,
                 "netPnl": net_pnl,
                 "chargesLabel": charges_label,
+                "chargeBreakdown": charge_breakdown,
             }
         )
         return d
@@ -862,6 +1015,8 @@ class IctPaperEngine:
         notional_fee_bps: Optional[float] = None,
         rollover_bps_8h: Optional[float] = None,
         reentry_cooldown_minutes: Optional[int] = None,
+        no_entry_after_ist: Optional[str] = None,
+        square_off_time_ist: Optional[str] = None,
     ) -> None:
         self.db_path = db_path or os.environ.get("ICT_PAPER_DB_PATH", "data/ict_paper.db")
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -874,6 +1029,8 @@ class IctPaperEngine:
         self.recovered_amount = 0.0
         self.consecutive_wins = 0
         self.max_hold_minutes = max_hold_minutes if max_hold_minutes is not None else _env_int("PAPER_MAX_HOLD_MINUTES", DEFAULT_MAX_HOLD_MINUTES)
+        self.no_entry_after_ist = (no_entry_after_ist or os.environ.get("PAPER_NO_ENTRY_AFTER_IST") or DEFAULT_NO_ENTRY_AFTER_IST).strip()
+        self.square_off_time_ist = (square_off_time_ist or os.environ.get("PAPER_SQUARE_OFF_TIME_IST") or DEFAULT_SQUARE_OFF_TIME_IST).strip()
         self.notional_fee_bps = notional_fee_bps if notional_fee_bps is not None else _env_float("PAPER_NOTIONAL_FEE_BPS", DEFAULT_NOTIONAL_FEE_BPS)
         self.rollover_bps_8h = rollover_bps_8h if rollover_bps_8h is not None else _env_float("PAPER_HOLDING_ROLLOVER_BPS_8H", DEFAULT_HOLDING_ROLLOVER_BPS_8H)
         self.reentry_cooldown_minutes = (
@@ -884,6 +1041,8 @@ class IctPaperEngine:
 
         self.candles_1m: Dict[str, List[Candle]] = {s: [] for s in ASSETS}
         self.candles_5m: Dict[str, List[Candle]] = {s: [] for s in ASSETS}
+        self._bar_counter: Dict[str, int] = {s: 0 for s in ASSETS}
+        self._last_bar_time_ms: Dict[str, Optional[int]] = {s: None for s in ASSETS}
         self.prices: Dict[str, float] = {s: 0.0 for s in ASSETS}
         self.last_price_at: Dict[str, float] = {}
         self.feed_status: Dict[str, str] = {s: "INITIALIZING" for s in ASSETS}
@@ -962,7 +1121,13 @@ class IctPaperEngine:
                     strategy TEXT,
                     bucket TEXT,
                     tp1_price REAL,
-                    trail_mode TEXT
+                    trail_mode TEXT,
+                    entry_bar_index INTEGER,
+                    exit_bar_index INTEGER,
+                    entry_bar_time_ms INTEGER,
+                    exit_bar_time_ms INTEGER,
+                    risk_reason TEXT,
+                    kz_enforced INTEGER
                 );
                 CREATE TABLE IF NOT EXISTS equity_history (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -993,6 +1158,12 @@ class IctPaperEngine:
                 "bucket TEXT",
                 "tp1_price REAL",
                 "trail_mode TEXT",
+                "entry_bar_index INTEGER",
+                "exit_bar_index INTEGER",
+                "entry_bar_time_ms INTEGER",
+                "exit_bar_time_ms INTEGER",
+                "risk_reason TEXT",
+                "kz_enforced INTEGER",
             ):
                 try:
                     conn.execute(f"ALTER TABLE trades ADD COLUMN {col_def}")
@@ -1060,6 +1231,12 @@ class IctPaperEngine:
                     bucket=r["bucket"] if "bucket" in r.keys() else None,
                     tp1_price=float(r["tp1_price"]) if "tp1_price" in r.keys() and r["tp1_price"] is not None else None,
                     trail_mode=r["trail_mode"] if "trail_mode" in r.keys() else None,
+                    entry_bar_index=int(r["entry_bar_index"]) if "entry_bar_index" in r.keys() and r["entry_bar_index"] is not None else None,
+                    exit_bar_index=int(r["exit_bar_index"]) if "exit_bar_index" in r.keys() and r["exit_bar_index"] is not None else None,
+                    entry_bar_time_ms=int(r["entry_bar_time_ms"]) if "entry_bar_time_ms" in r.keys() and r["entry_bar_time_ms"] is not None else None,
+                    exit_bar_time_ms=int(r["exit_bar_time_ms"]) if "exit_bar_time_ms" in r.keys() and r["exit_bar_time_ms"] is not None else None,
+                    risk_reason=r["risk_reason"] if "risk_reason" in r.keys() else None,
+                    kz_enforced=bool(r["kz_enforced"]) if "kz_enforced" in r.keys() and r["kz_enforced"] is not None else True,
                 )
                 for r in trade_rows
             ]
@@ -1099,8 +1276,8 @@ class IctPaperEngine:
         with self._conn() as conn:
             conn.execute(
                 """
-                INSERT INTO trades (id, symbol, model, direction, entry_price, sl_price, initial_sl_price, tp_price, risk_pct, risk_amount, quantity, status, be_moved, exit_price, exit_reason, pnl, kill_zone, rationale, opened_at, closed_at, option_symbol, option_type, strike, delta, index_atr, index_sl_points, option_entry, option_sl, option_tp, lots, lot_size, index_entry_price, setup_tag, amd_phase, crt_status, ifvg_active, strategy, bucket, tp1_price, trail_mode)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO trades (id, symbol, model, direction, entry_price, sl_price, initial_sl_price, tp_price, risk_pct, risk_amount, quantity, status, be_moved, exit_price, exit_reason, pnl, kill_zone, rationale, opened_at, closed_at, option_symbol, option_type, strike, delta, index_atr, index_sl_points, option_entry, option_sl, option_tp, lots, lot_size, index_entry_price, setup_tag, amd_phase, crt_status, ifvg_active, strategy, bucket, tp1_price, trail_mode, entry_bar_index, exit_bar_index, entry_bar_time_ms, exit_bar_time_ms, risk_reason, kz_enforced)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                   sl_price=excluded.sl_price,
                   option_sl=excluded.option_sl,
@@ -1112,7 +1289,11 @@ class IctPaperEngine:
                   closed_at=excluded.closed_at,
                   rationale=excluded.rationale,
                   tp1_price=excluded.tp1_price,
-                  trail_mode=excluded.trail_mode
+                  trail_mode=excluded.trail_mode,
+                  exit_bar_index=excluded.exit_bar_index,
+                  exit_bar_time_ms=excluded.exit_bar_time_ms,
+                  risk_reason=excluded.risk_reason,
+                  kz_enforced=excluded.kz_enforced
                 """,
                 (
                     t.id, t.symbol, t.model, t.direction, t.entry_price, t.sl_price,
@@ -1124,6 +1305,8 @@ class IctPaperEngine:
                     t.lots, t.lot_size, t.index_entry_price,
                     t.setup_tag, t.amd_phase, t.crt_status, int(t.ifvg_active),
                     t.strategy, t.bucket, t.tp1_price, t.trail_mode,
+                    t.entry_bar_index, t.exit_bar_index, t.entry_bar_time_ms, t.exit_bar_time_ms,
+                    t.risk_reason, int(t.kz_enforced),
                 ),
             )
             if t.strategy == "ICT":
@@ -1199,13 +1382,21 @@ class IctPaperEngine:
         if trade.status != "OPEN":
             return None
         ist_dt = _as_ist(tick_dt)
-        ist_mins = ist_dt.hour * 60 + ist_dt.minute
         is_nse_session_trade = trade.symbol == "NIFTY50" or (trade.bucket or "").upper() in ("INDEX", "F&O")
-        if is_nse_session_trade and ist_dt.weekday() < 5 and ist_mins >= 15 * 60 + 25:
-            # Verify opened on or before today so intraday NSE setups do not linger past 15:25 IST
-            return "SESSION_EXIT"
-        hold_mins = compute_hold_minutes(trade.opened_at, None, ist_dt)
-        if self.max_hold_minutes > 0 and hold_mins >= self.max_hold_minutes:
+        try:
+            opened_dt = _as_ist(datetime.fromisoformat(trade.opened_at))
+        except Exception:
+            opened_dt = ist_dt
+        deadline = compute_effective_exit_at_ist(
+            opened_dt,
+            self.max_hold_minutes,
+            self.square_off_time_ist,
+            is_nse_session=is_nse_session_trade,
+        )
+        if ist_dt >= deadline:
+            sq_h, sq_m = parse_hhmm_ist(self.square_off_time_ist, (15, 25))
+            if is_nse_session_trade and ist_dt.weekday() < 5 and (ist_dt.hour * 60 + ist_dt.minute) >= (sq_h * 60 + sq_m):
+                return "SESSION_EXIT"
             return "TIME_EXIT"
         return None
 
@@ -1328,7 +1519,11 @@ class IctPaperEngine:
         async with self._lock:
             self.prices[symbol] = price
             self.last_price_at[symbol] = time.time()
+            current_bar_time_ms: Optional[int] = candle.time_ms if candle is not None else None
             if candle is not None:
+                if self._last_bar_time_ms.get(symbol) != candle.time_ms:
+                    self._bar_counter[symbol] = self._bar_counter.get(symbol, 0) + 1
+                    self._last_bar_time_ms[symbol] = candle.time_ms
                 c1 = self.candles_1m[symbol]
                 if c1 and c1[-1].time_ms == candle.time_ms:
                     c1[-1] = candle
@@ -1354,6 +1549,7 @@ class IctPaperEngine:
                     c5.append(Candle(bucket_5m, candle.open, candle.high, candle.low, candle.close, candle.volume, False))
                     if len(c5) > 60:
                         del c5[:-60]
+            current_bar_index = self._bar_counter.get(symbol, 0)
 
             # 1. Manage OPEN trades for symbol (ICT strategy lane only)
             for idx, t in enumerate(self.trades):
@@ -1366,12 +1562,29 @@ class IctPaperEngine:
                         signed_delta = abs(t.delta or 0.50) * (1.0 if t.option_type == "CE" else -1.0)
                         base_spot = t.index_entry_price if t.index_entry_price is not None else price
                         eval_px = max(0.5, round(t.option_entry + (price - base_spot) * signed_delta, 2))
+                    bar_low = eval_px
+                    bar_high = eval_px
                 else:
                     eval_px = price
+                    bar_low = min(eval_px, candle.low) if candle is not None else eval_px
+                    bar_high = max(eval_px, candle.high) if candle is not None else eval_px
 
                 is_long = t.direction == "LONG"
                 target_dist = abs(t.tp_price - t.entry_price)
                 fav_move = (eval_px - t.entry_price) if is_long else (t.entry_price - eval_px)
+
+                # Rule 1: Never exit on the entry candle (entryBarIndex < exitBarIndex).
+                same_entry_bar = (
+                    (t.entry_bar_index is not None and current_bar_index <= t.entry_bar_index)
+                    or (
+                        t.entry_bar_time_ms is not None
+                        and current_bar_time_ms is not None
+                        and current_bar_time_ms <= t.entry_bar_time_ms
+                    )
+                )
+                if same_entry_bar:
+                    t.pnl = round(fav_move * t.quantity, 2)
+                    continue
 
                 # Break-even at 75% target distance
                 if not t.be_moved and target_dist > 0 and fav_move >= 0.75 * target_dist:
@@ -1382,18 +1595,22 @@ class IctPaperEngine:
                     self._upsert_trade(t)
                     self._enqueue_alert(alerts, "BE_SHIFT", t, spot_price=price)
 
-                hit_tp = eval_px >= t.tp_price if is_long else eval_px <= t.tp_price
-                hit_sl = eval_px <= t.sl_price if is_long else eval_px >= t.sl_price
+                hit_tp = bar_high >= t.tp_price if is_long else bar_low <= t.tp_price
+                hit_sl = bar_low <= t.sl_price if is_long else bar_high >= t.sl_price
 
-                if hit_tp or hit_sl:
-                    exit_px = t.tp_price if hit_tp else t.sl_price
+                # Conservative tie-break: if SL and TP both touch on the same bar, resolve to SL.
+                if hit_sl or hit_tp:
+                    resolved_sl = bool(hit_sl)
+                    exit_px = t.sl_price if resolved_sl else t.tp_price
                     diff = (exit_px - t.entry_price) if is_long else (t.entry_price - exit_px)
                     pnl = round(diff * t.quantity, 2)
                     t.status = "CLOSED"
                     t.exit_price = exit_px
-                    t.exit_reason = "TP_HIT" if hit_tp else ("BE_EXIT" if t.be_moved else "SL_HIT")
+                    t.exit_reason = ("BE_EXIT" if t.be_moved else "SL_HIT") if resolved_sl else "TP_HIT"
+                    t.exit_bar_index = current_bar_index
+                    t.exit_bar_time_ms = current_bar_time_ms
                     t.pnl = pnl
-                    t.closed_at = (now or now_ist()).isoformat()
+                    t.closed_at = tick_dt.isoformat()
                     self.realized_balance = round(self.realized_balance + pnl, 2)
                     self.apply_risk_governor(pnl)
                     self._upsert_trade(t)
@@ -1409,6 +1626,8 @@ class IctPaperEngine:
                     t.pnl = round(fav_move * t.quantity, 2)
                     policy_reason = self._evaluate_max_hold_reason(t, tick_dt)
                     if policy_reason:
+                        t.exit_bar_index = current_bar_index
+                        t.exit_bar_time_ms = current_bar_time_ms
                         self._close_trade_by_policy_locked(
                             idx,
                             policy_reason,
@@ -1421,6 +1640,12 @@ class IctPaperEngine:
             has_open = any(t.symbol == symbol and t.status == "OPEN" and t.strategy == "ICT" for t in self.trades)
             in_kz, kz_label = is_in_kill_zone(symbol, tick_dt)
             in_sb, sb_label = is_in_silver_bullet_window(symbol, tick_dt)
+            blocked_by_cutoff = (
+                symbol == "NIFTY50"
+                and is_after_no_entry_after(tick_dt, self.no_entry_after_ist)
+            )
+            if blocked_by_cutoff and not has_open:
+                self.last_gated_reason[symbol] = "NO_ENTRY_AFTER_CUTOFF"
             spot_is_fresh = (
                 symbol != "NIFTY50"
                 or (
@@ -1428,7 +1653,9 @@ class IctPaperEngine:
                     and (now is not None or (time.time() - self.last_price_at.get("NIFTY50", 0.0) <= NIFTY_STALE_MAX_SEC))
                 )
             )
-            if not has_open and (in_kz or in_sb) and spot_is_fresh:
+            if not has_open and not blocked_by_cutoff and (in_kz or in_sb) and spot_is_fresh:
+                kz_enforced_flag = bool(in_kz)
+                entry_risk_reason = "GOVERNOR_CUT" if self.risk_cut_active and abs(self.current_risk_pct - 0.5) < 0.01 else ("BASE_1PCT" if abs(self.current_risk_pct - 1.0) < 0.01 else None)
                 setup = detect_ict_fvg_setup(
                     symbol,
                     self.candles_1m[symbol],
@@ -1512,6 +1739,10 @@ class IctPaperEngine:
                                     amd_phase=setup.get("amd_phase"),
                                     crt_status=setup.get("crt_status"),
                                     ifvg_active=bool(setup.get("ifvg_active", False)),
+                                    entry_bar_index=current_bar_index,
+                                    entry_bar_time_ms=current_bar_time_ms,
+                                    risk_reason=entry_risk_reason,
+                                    kz_enforced=kz_enforced_flag,
                                 )
                                 self._enqueue_alert(alerts, "NEW_OPTION", trade, spot_price=price)
                     else:
@@ -1542,6 +1773,10 @@ class IctPaperEngine:
                             amd_phase=setup.get("amd_phase"),
                             crt_status=setup.get("crt_status"),
                             ifvg_active=bool(setup.get("ifvg_active", False)),
+                            entry_bar_index=current_bar_index,
+                            entry_bar_time_ms=current_bar_time_ms,
+                            risk_reason=entry_risk_reason,
+                            kz_enforced=kz_enforced_flag,
                         )
                         self._enqueue_alert(alerts, "NEW_FVG", trade, spot_price=price)
 
@@ -1676,6 +1911,8 @@ class IctPaperEngine:
                     bucket=bucket,
                     tp1_price=tp1_price,
                     trail_mode=trail_mode,
+                    risk_reason=("GOVERNOR_CUT" if abs(risk_pct - 0.5) < 0.01 and self.risk_cut_active else ("BASE_1PCT" if abs(risk_pct - 1.0) < 0.01 else None)),
+                    kz_enforced=False,
                 )
                 self.trades.insert(0, trade)
                 self.trades = self.trades[:200]
@@ -1726,11 +1963,48 @@ class IctPaperEngine:
         closed_all = [t for t in self.trades if t.status == "CLOSED" and t.strategy == "ICT"]
         wins_all = sum(1 for t in closed_all if t.pnl > 0)
         losses_all = sum(1 for t in closed_all if t.pnl < 0)
+
+        in_scope_trades = [t for t in self.trades if t.strategy == "ICT" and is_symbol_in_gtf_scope(t.symbol, t.bucket)]
+        in_scope_closed = [t for t in in_scope_trades if t.status == "CLOSED"]
+        in_scope_wins = sum(1 for t in in_scope_closed if t.pnl > 0)
+        in_scope_losses = sum(1 for t in in_scope_closed if t.pnl < 0)
+        in_scope_realized = round(sum(t.pnl for t in in_scope_closed), 2)
+        in_scope_floating = round(sum(t.pnl for t in in_scope_trades if t.status == "OPEN"), 2)
+        in_scope_equity = round(self.initial_balance + in_scope_realized + in_scope_floating, 2)
+
+        out_scope_trades = [t for t in self.trades if t.strategy == "ICT" and not is_symbol_in_gtf_scope(t.symbol, t.bucket)]
+        out_scope_closed = [t for t in out_scope_trades if t.status == "CLOSED"]
+        out_scope_wins = sum(1 for t in out_scope_closed if t.pnl > 0)
+        out_scope_losses = sum(1 for t in out_scope_closed if t.pnl < 0)
+        out_scope_realized = round(sum(t.pnl for t in out_scope_closed), 2)
+        out_scope_floating = round(sum(t.pnl for t in out_scope_trades if t.status == "OPEN"), 2)
+
         return {
+            "startCapital": round(self.initial_balance, 2),
             "initialBalance": round(self.initial_balance, 2),
             "realizedBalance": round(self.realized_balance, 2),
             "floatingPnl": self.floating_pnl(),
             "equity": round(self.realized_balance + self.floating_pnl(), 2),
+            "inScope": {
+                "startCapital": round(self.initial_balance, 2),
+                "realizedPnl": in_scope_realized,
+                "floatingPnl": in_scope_floating,
+                "equity": in_scope_equity,
+                "openTrades": sum(1 for t in in_scope_trades if t.status == "OPEN"),
+                "closedTrades": len(in_scope_closed),
+                "wins": in_scope_wins,
+                "losses": in_scope_losses,
+                "winRatePct": round((in_scope_wins / len(in_scope_closed)) * 100, 1) if len(in_scope_closed) > 0 else 0.0,
+            },
+            "outOfScope": {
+                "realizedPnl": out_scope_realized,
+                "floatingPnl": out_scope_floating,
+                "openTrades": sum(1 for t in out_scope_trades if t.status == "OPEN"),
+                "closedTrades": len(out_scope_closed),
+                "wins": out_scope_wins,
+                "losses": out_scope_losses,
+                "winRatePct": round((out_scope_wins / len(out_scope_closed)) * 100, 1) if len(out_scope_closed) > 0 else 0.0,
+            },
             "currentRiskPct": self.current_risk_pct,
             "riskCutActive": self.risk_cut_active,
             "lossToRecover": round(self.loss_to_recover, 2),
@@ -1738,6 +2012,8 @@ class IctPaperEngine:
             "consecutiveWins": self.consecutive_wins,
             "winRatePct": round((wins_all / (wins_all + losses_all)) * 100, 1) if (wins_all + losses_all) > 0 else 0.0,
             "maxHoldMinutes": self.max_hold_minutes,
+            "noEntryAfterIst": self.no_entry_after_ist,
+            "squareOffTimeIst": self.square_off_time_ist,
             "notionalFeeBps": self.notional_fee_bps,
             "rolloverBps8h": self.rollover_bps_8h,
             "trades": [
@@ -1831,7 +2107,7 @@ class IctPaperEngine:
     def _format_expiry_tag(expiry_iso: str) -> str:
         try:
             dt = datetime.strptime(expiry_iso[:10], "%Y-%m-%d")
-            return dt.strftime("%d%b").upper()
+            return dt.strftime("%d%b%y").upper()
         except Exception:
             return expiry_iso[:10]
 

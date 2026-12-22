@@ -14,6 +14,8 @@ from ict_paper_engine import (
     TelegramNotifier,
     WhatsAppGroupNotifier,
     classify_amd_phase,
+    compute_charge_breakdown,
+    compute_effective_exit_at_ist,
     compute_estimated_charges,
     compute_hold_minutes,
     detect_crt_setup,
@@ -21,6 +23,7 @@ from ict_paper_engine import (
     detect_ifvg_setup,
     format_dual_alert,
     html_to_whatsapp_text,
+    is_after_no_entry_after,
     is_in_kill_zone,
     is_in_silver_bullet_window,
     is_nse_market_open,
@@ -89,9 +92,10 @@ class IctPaperEngineTests(unittest.TestCase):
                 self.assertEqual(t["lotSize"], 65)
                 self.assertEqual(NIFTY_LOT_SIZE, 65)
                 self.assertGreaterEqual(t["lots"], 1)
-                # 75% target distance triggers Break-Even
+                # 75% target distance on the next bar triggers Break-Even
                 be_ltp = t["optionEntry"] + 0.80 * (t["optionTp"] - t["optionEntry"])
-                await eng.process_tick("NIFTY50", 24130.0, None, now=kz_dt, option_ltp=be_ltp)
+                c4 = Candle(c3.time_ms + 60_000, 24112, 24132, 24110, 24130)
+                await eng.process_tick("NIFTY50", 24130.0, c4, now=kz_dt + timedelta(minutes=1), option_ltp=be_ltp)
                 self.assertTrue(eng.get_state()["trades"][0]["be_moved"])
                 self.assertEqual(eng.get_state()["trades"][0]["sl_price"], 120.0)
 
@@ -844,7 +848,7 @@ class IctPaperEngineTests(unittest.TestCase):
                     self.assertEqual(tr["risk_pct"], 1.0)
                     self.assertGreater(tr["quantity"], 1.0)
                     self.assertGreater(tr["estimatedCharges"], 0.0)
-                    self.assertIn("Indian F&O/equity charges", tr["chargesLabel"])
+                    self.assertIn("NSE per-order schedule", tr["chargesLabel"])
                     self.assertAlmostEqual(
                         tr["netPnl"],
                         round(tr["grossPnl"] - tr["estimatedCharges"], 2),
@@ -873,6 +877,91 @@ class IctPaperEngineTests(unittest.TestCase):
                     self.assertEqual(len(wa_sent), 1)
 
             asyncio.run(scenario())
+
+    def test_no_entry_candle_exit_conservative_sl_tiebreak_and_cutoffs(self):
+        # 1. exitAt = min(entryTime + maxHoldMinutes, squareOffTime)
+        t_late = datetime(2026, 12, 22, 14, 0, tzinfo=IST)
+        eff = compute_effective_exit_at_ist(t_late, 240, "15:25", is_nse_session=True)
+        self.assertEqual((eff.hour, eff.minute), (15, 25))
+        t_early = datetime(2026, 12, 22, 9, 30, tzinfo=IST)
+        eff_early = compute_effective_exit_at_ist(t_early, 240, "15:25", is_nse_session=True)
+        self.assertEqual((eff_early.hour, eff_early.minute), (13, 30))
+        self.assertTrue(is_after_no_entry_after(datetime(2026, 12, 22, 15, 1, tzinfo=IST), "15:00"))
+        self.assertFalse(is_after_no_entry_after(datetime(2026, 12, 22, 14, 59, tzinfo=IST), "15:00"))
+
+        # 2. Per-order NSE charge breakdown includes brokerage, STT, exch, SEBI, GST, stamp
+        bd = compute_charge_breakdown("NIFTY50", 100.0, 120.0, 65.0, direction="LONG")
+        self.assertEqual(bd["brokerage"], 40.0)
+        self.assertGreater(bd["stt"], 0.0)
+        self.assertGreater(bd["exchangeCharges"], 0.0)
+        self.assertGreater(bd["sebi"], 0.0)
+        self.assertGreater(bd["gst"], 0.0)
+        self.assertGreater(bd["stamp"], 0.0)
+        self.assertIn("STT", bd["formula"])
+        self.assertIn("GST", bd["formula"])
+
+        # 3. Same-candle exit forbidden & SL/TP same-bar tie resolves conservatively to SL
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp) / "ict_bar_rules.db")
+            eng = IctPaperEngine(db_path=db, initial_balance=100_000.0, no_entry_after_ist="15:00", square_off_time_ist="15:25")
+            base_ms = 1_700_000_000_000
+            eng._bar_counter["BTCUSDT"] = 5
+            eng._last_bar_time_ms["BTCUSDT"] = base_ms
+            eng.trades.append(
+                PaperTrade(
+                    id="ict-BTCUSDT-tie",
+                    symbol="BTCUSDT",
+                    model="ICT Model 12",
+                    direction="LONG",
+                    entry_price=50000.0,
+                    sl_price=49500.0,
+                    initial_sl_price=49500.0,
+                    tp_price=51000.0,
+                    risk_pct=1.0,
+                    risk_amount=1000.0,
+                    quantity=0.2,
+                    status="OPEN",
+                    be_moved=False,
+                    exit_price=None,
+                    exit_reason=None,
+                    pnl=0.0,
+                    kill_zone="London Kill Zone (12:30-15:30 IST)",
+                    rationale="Test entry bar guard + SL tie-break",
+                    opened_at=datetime(2026, 12, 22, 13, 0, tzinfo=IST).isoformat(),
+                    closed_at=None,
+                    strategy="ICT",
+                    entry_bar_index=5,
+                    entry_bar_time_ms=base_ms,
+                    risk_reason="BASE_1PCT",
+                    kz_enforced=True,
+                )
+            )
+
+            async def run_sim():
+                # Same entry bar hits both SL (49400) and TP (51200) -> MUST NOT exit on entry bar!
+                c_same = Candle(base_ms, 50000, 51200, 49400, 50100)
+                await eng.process_tick("BTCUSDT", 50100.0, c_same, now=datetime(2026, 12, 22, 13, 0, 30, tzinfo=IST))
+                self.assertEqual(eng.trades[0].status, "OPEN")
+
+                # Next bar touches BOTH SL and TP -> MUST resolve conservatively to SL_HIT!
+                c_next = Candle(base_ms + 60_000, 50100, 51200, 49400, 50200)
+                await eng.process_tick("BTCUSDT", 50200.0, c_next, now=datetime(2026, 12, 22, 13, 1, tzinfo=IST))
+                self.assertEqual(eng.trades[0].status, "CLOSED")
+                self.assertEqual(eng.trades[0].exit_reason, "SL_HIT")
+                self.assertEqual(eng.trades[0].exit_price, 49500.0)
+                self.assertGreater(eng.trades[0].exit_bar_index, eng.trades[0].entry_bar_index)
+
+                # Verify invariants on get_state()
+                st = eng.get_state()
+                self.assertAlmostEqual(
+                    st["equity"],
+                    round(st["startCapital"] + (st["inScope"]["realizedPnl"] + st["outOfScope"]["realizedPnl"]) + (st["inScope"]["floatingPnl"] + st["outOfScope"]["floatingPnl"]), 2),
+                    places=2,
+                )
+                self.assertEqual(st["noEntryAfterIst"], "15:00")
+                self.assertEqual(st["squareOffTimeIst"], "15:25")
+
+            asyncio.run(run_sim())
 
 
 if __name__ == "__main__":

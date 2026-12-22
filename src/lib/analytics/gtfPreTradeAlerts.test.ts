@@ -3,9 +3,13 @@ import {
   PRIMARY_PAPER_DESK_ASSETS,
   SECONDARY_OUT_OF_SCOPE_ASSETS,
   classifyPaperTradeGtfGate,
+  computeDeskKpiInvariants,
+  computePerOrderCharges,
   evaluateGtfGates,
+  formatPaperOptionSymbol,
   formatTelegramGtfAlert,
   formatWhatsAppGtfAlert,
+  getKillZoneLabel,
   getRiskCapAudit,
   isGtfScopeEligibleSymbol,
   type GtfPreTradeAlertPayload,
@@ -187,15 +191,79 @@ describe("gtfPreTradeAlerts", () => {
     }
 
     expect(getRiskCapAudit(1.0)).toMatchObject({ isInvariant: true, severity: "OK", badgeLabel: null });
+    // Explained GOVERNOR_CUT (expected)
+    expect(getRiskCapAudit(0.5, { riskReason: "GOVERNOR_CUT" })).toMatchObject({
+      isInvariant: false,
+      severity: "GOVERNOR_CUT",
+      badgeLabel: "GOVERNOR_CUT (0.50%)",
+    });
+    // Unexplained 0.50% -> VIOLATION
     expect(getRiskCapAudit(0.5)).toMatchObject({
       isInvariant: false,
-      severity: "WARN_RISK_CUT",
-      badgeLabel: "0.50% ≠ 1.00%",
+      severity: "VIOLATION",
+      badgeLabel: "VIOLATION (0.50% ≠ 1.00%)",
     });
+    // >1.00% -> VIOLATION
     expect(getRiskCapAudit(1.5)).toMatchObject({
       isInvariant: false,
-      severity: "WARN_EXCEEDS_CAP",
-      badgeLabel: "1.50% > 1.00%",
+      severity: "VIOLATION",
+      badgeLabel: "VIOLATION (1.50% > 1.00%)",
     });
+  });
+
+  it("computes per-order statutory charge schedule with formula tooltip", () => {
+    const bd = computePerOrderCharges({
+      symbol: "NIFTY50",
+      entry_price: 100,
+      exit_price: 120,
+      quantity: 65,
+      direction: "LONG",
+    });
+    expect(bd.brokerage).toBe(40);
+    expect(bd.stt).toBeCloseTo(120 * 65 * 0.000625, 2);
+    expect(bd.exchangeCharges).toBeCloseTo((100 + 120) * 65 * 0.000495, 2);
+    expect(bd.sebi).toBeCloseTo((100 + 120) * 65 * 0.000001, 2);
+    expect(bd.gst).toBeCloseTo((bd.brokerage + bd.exchangeCharges + bd.sebi) * 0.18, 2);
+    expect(bd.stamp).toBeCloseTo(Math.round(100 * 65 * 0.00003 * 100) / 100, 2);
+    expect(bd.total).toBeCloseTo(
+      bd.brokerage + bd.stt + bd.exchangeCharges + bd.sebi + bd.gst + bd.stamp,
+      2,
+    );
+    expect(bd.formula).toContain("STT");
+    expect(bd.formula).toContain("GST");
+    expect(bd.formula).toContain("Stamp");
+  });
+
+  it("enforces IN_SCOPE KPI invariants, option symbol formatting, and KZ labels", () => {
+    const inv = computeDeskKpiInvariants(
+      [
+        { symbol: "NIFTY50", status: "CLOSED", pnl: 1500, strategy: "ICT" },
+        { symbol: "NIFTY50", status: "CLOSED", pnl: -500, strategy: "ICT" },
+        { symbol: "NIFTY50", status: "OPEN", pnl: 250, strategy: "ICT" },
+        { symbol: "GOLD", bucket: "GOLD", status: "CLOSED", pnl: -800, strategy: "ICT" },
+        { symbol: "BTCUSDT", bucket: "BTC", status: "OPEN", pnl: 400, strategy: "ICT" },
+      ],
+      100_000,
+    );
+    expect(inv.equityIdentityOk).toBe(true);
+    expect(inv.realizedSumOk).toBe(true);
+    expect(inv.winRateIdentityOk).toBe(true);
+    expect(inv.inScope.realizedPnl).toBe(1000);
+    expect(inv.inScope.floatingPnl).toBe(250);
+    expect(inv.inScope.equity).toBe(101_250);
+    expect(inv.inScope.wins).toBe(1);
+    expect(inv.inScope.closedTrades).toBe(2);
+    expect(inv.inScope.winRatePct).toBe(50);
+    expect(inv.outOfScope.realizedPnl).toBe(-800);
+    expect(inv.outOfScope.floatingPnl).toBe(400);
+
+    expect(formatPaperOptionSymbol("NIFTY 22DEC 25400 CE", "2026-12-22T10:00:00+05:30")).toBe(
+      "NIFTY 22DEC26 25400 CE",
+    );
+    expect(formatPaperOptionSymbol("NIFTY 22DEC26 25400 CE")).toBe("NIFTY 22DEC26 25400 CE");
+
+    expect(getKillZoneLabel({ kzEnforced: true })).toBe("KZ: enforced");
+    expect(getKillZoneLabel({ kzEnforced: false })).toBe("KZ: bypassed");
+    expect(getKillZoneLabel({ strategy: "SCREENER_1M" })).toBe("KZ: bypassed");
   });
 });
