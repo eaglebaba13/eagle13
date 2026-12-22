@@ -15,6 +15,69 @@ describe("SharedUpstoxRelayCache", () => {
     expect(new Set([k1, k2, k3, k4]).size).toBe(4);
   });
 
+  it("distinguishes null, undefined, and empty string while preserving key order stability", () => {
+    const kOmitted = buildUpstoxCacheKey({
+      endpoint: "option-chain",
+      instrument: "NIFTY",
+      expiry: "2026-12-24",
+    });
+    const kUndefined = buildUpstoxCacheKey({
+      endpoint: "option-chain",
+      instrument: "NIFTY",
+      expiry: "2026-12-24",
+      params: { filter: undefined },
+    });
+    const kNull = buildUpstoxCacheKey({
+      endpoint: "option-chain",
+      instrument: "NIFTY",
+      expiry: "2026-12-24",
+      params: { filter: null },
+    });
+    const kEmpty = buildUpstoxCacheKey({
+      endpoint: "option-chain",
+      instrument: "NIFTY",
+      expiry: "2026-12-24",
+      params: { filter: "" },
+    });
+    const kLiteralNull = buildUpstoxCacheKey({
+      endpoint: "option-chain",
+      instrument: "NIFTY",
+      expiry: "2026-12-24",
+      params: { filter: "null" },
+    });
+
+    // undefined is semantically equivalent to omitted
+    expect(kUndefined).toBe(kOmitted);
+    // null, empty string, omitted, and literal "null" are all distinct
+    expect(new Set([kOmitted, kNull, kEmpty, kLiteralNull]).size).toBe(4);
+
+    // Parameter key order does not affect generated key
+    const kOrderA = buildUpstoxCacheKey({
+      endpoint: "quote",
+      instrument: "NIFTY",
+      params: { interval: "5m", strikeStep: 50, active: true },
+    });
+    const kOrderB = buildUpstoxCacheKey({
+      endpoint: "quote",
+      instrument: "NIFTY",
+      params: { active: true, strikeStep: 50, interval: "5m" },
+    });
+    expect(kOrderA).toBe(kOrderB);
+
+    // Typed encoding prevents string vs primitive collisions
+    const kBool = buildUpstoxCacheKey({
+      endpoint: "quote",
+      instrument: "NIFTY",
+      params: { active: true },
+    });
+    const kBoolStr = buildUpstoxCacheKey({
+      endpoint: "quote",
+      instrument: "NIFTY",
+      params: { active: "true" },
+    });
+    expect(kBool).not.toBe(kBoolStr);
+  });
+
   it("caches within TTL, expires after TTL, and preserves freshness metadata", async () => {
     const cache = new SharedUpstoxRelayCache(5_000);
     const fetcher = vi.fn().mockResolvedValue({

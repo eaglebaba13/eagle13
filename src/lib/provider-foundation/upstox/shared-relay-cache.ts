@@ -30,6 +30,15 @@ interface CacheEntry<T> {
   readonly expiresAtMs: number;
 }
 
+function encodeParamValue(
+  value: string | number | boolean | null,
+): string {
+  if (value === null) return "n:";
+  if (typeof value === "boolean") return `b:${value ? "1" : "0"}`;
+  if (typeof value === "number") return `d:${encodeURIComponent(String(value))}`;
+  return `s:${encodeURIComponent(value)}`;
+}
+
 export function buildUpstoxCacheKey(input: UpstoxCacheKeyInput): string {
   const endpoint = input.endpoint.trim().toLowerCase();
   const instrument = input.instrument.trim().toUpperCase();
@@ -37,8 +46,12 @@ export function buildUpstoxCacheKey(input: UpstoxCacheKeyInput): string {
 
   const extra = input.params
     ? Object.keys(input.params)
+        .filter((k) => input.params?.[k] !== undefined)
         .sort()
-        .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(String(input.params?.[k] ?? ""))}`)
+        .map((k) => {
+          const val = input.params?.[k] as string | number | boolean | null;
+          return `${encodeURIComponent(k)}=${encodeParamValue(val)}`;
+        })
         .join("&")
     : "";
 
