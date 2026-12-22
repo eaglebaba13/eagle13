@@ -245,7 +245,7 @@ export const SECONDARY_OUT_OF_SCOPE_ASSETS = ["GOLD", "BTCUSDT"] as const;
 
 export interface RiskCapAuditResult {
   readonly isInvariant: boolean;
-  readonly severity: "OK" | "GOVERNOR_CUT" | "VIOLATION";
+  readonly severity: "OK" | "GOVERNOR_CUT" | "VIOLATION" | "OUT_OF_SCOPE";
   readonly badgeLabel: string | null;
   readonly note: string | null;
 }
@@ -253,13 +253,26 @@ export interface RiskCapAuditResult {
 /**
  * Audit a trade row's risk_pct against EagleBABA's 1.00% invariant risk cap
  * without mutating historical P&L math. Distinguishes expected GOVERNOR_CUT
- * (0.50% with riskReason="GOVERNOR_CUT" or active governor) from VIOLATION
- * (>1.00% or unexplained non-1.00%).
+ * (0.50% with riskReason="GOVERNOR_CUT" or active governor), OUT_OF_SCOPE
+ * rows (excluded from GTF Indian risk-governor violation flags), and VIOLATION
+ * (>1.00% or unexplained non-1.00% on in-scope trades).
  */
 export function getRiskCapAudit(
   riskPct: number,
-  options?: { readonly riskReason?: string | null; readonly riskCutActive?: boolean },
+  options?: {
+    readonly riskReason?: string | null;
+    readonly riskCutActive?: boolean;
+    readonly isOutOfScope?: boolean;
+  },
 ): RiskCapAuditResult {
+  if (options?.isOutOfScope) {
+    return {
+      isInvariant: true,
+      severity: "OUT_OF_SCOPE",
+      badgeLabel: null,
+      note: "Secondary out-of-scope feed (GOLD / BTCUSDT) — excluded from GTF Indian risk-governor audit",
+    };
+  }
   if (!Number.isFinite(riskPct)) {
     return {
       isInvariant: false,

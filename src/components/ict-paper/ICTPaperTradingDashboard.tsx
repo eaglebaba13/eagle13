@@ -124,9 +124,18 @@ export interface IctPaperState {
   readonly updatedAt: string;
 }
 
+export interface NiftyFallbackQuote {
+  readonly price: number;
+  readonly change?: number | null;
+  readonly changePct?: number | null;
+  readonly lastVerifiedAt?: string | null;
+  readonly label?: string | null;
+}
+
 export interface ICTPaperTradingDashboardProps {
   readonly streamUrl?: string;
   readonly stateUrl?: string;
+  readonly niftyFallbackQuote?: NiftyFallbackQuote | null;
 }
 
 const PAGE_SIZE = 200;
@@ -210,6 +219,7 @@ function readInitialFilters() {
 export function ICTPaperTradingDashboard({
   streamUrl = "/api/ict-paper/stream",
   stateUrl = "/api/ict-paper/state",
+  niftyFallbackQuote = null,
 }: ICTPaperTradingDashboardProps) {
   const initial = useMemo(() => readInitialFilters(), []);
   const [state, setState] = useState<IctPaperState | null>(null);
@@ -592,7 +602,10 @@ export function ICTPaperTradingDashboard({
               {inScopeKpi.wins}W / {inScopeKpi.losses}L
             </div>
           </div>
-          <div className="p-3 rounded-xl bg-[#141b26] border border-amber-500/30">
+          <div
+            className="p-3 rounded-xl bg-[#141b26] border border-amber-500/30"
+            title="Each trade records the active governor risk % at entry time. Historical 1.00% rows coexist with an active 0.50% GOVERNOR_CUT cap after a loss or 5 consecutive wins."
+          >
             <div className="text-[11px] text-amber-300 flex items-center gap-1">
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>ICT RISK GOVERNOR</span>
@@ -602,6 +615,9 @@ export function ICTPaperTradingDashboard({
               <span className="text-[11px] text-zinc-300 font-normal">
                 {state?.riskCutActive ? "(GOVERNOR_CUT)" : "(Base 1.00%)"}
               </span>
+            </div>
+            <div className="text-[11px] text-zinc-300 mt-0.5">
+              Entry-time cap (1.00% rows historical)
             </div>
           </div>
         </div>
@@ -632,9 +648,50 @@ export function ICTPaperTradingDashboard({
                     {m?.inKillZone ? "KILL ZONE ACTIVE" : "STANDBY"}
                   </span>
                 </div>
-                <div className="flex items-baseline justify-between">
-                  <span className="text-lg font-bold text-zinc-100">{fmtNum(m?.price)}</span>
-                  <span className="text-[11px] text-zinc-300">{m?.feedStatus ?? "CONNECTING"}</span>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  {(() => {
+                    const livePx = m?.price ?? 0;
+                    const useFallback =
+                      sym === "NIFTY50" &&
+                      livePx <= 0 &&
+                      niftyFallbackQuote != null &&
+                      niftyFallbackQuote.price > 0;
+                    const displayPx = useFallback ? niftyFallbackQuote.price : livePx;
+                    return (
+                      <>
+                        <div className="flex flex-wrap items-baseline gap-2">
+                          <span className="text-lg font-bold text-zinc-100">
+                            {displayPx > 0 ? fmtInr(displayPx, 2) : "—"}
+                          </span>
+                          {useFallback && (
+                            <span className="text-[11px] text-zinc-300">
+                              {niftyFallbackQuote.change != null && niftyFallbackQuote.changePct != null && (
+                                <span
+                                  className={
+                                    niftyFallbackQuote.change >= 0 ? "text-emerald-300" : "text-rose-300"
+                                  }
+                                >
+                                  {niftyFallbackQuote.change >= 0 ? "+" : ""}
+                                  {fmtNum(niftyFallbackQuote.change, 2)} (
+                                  {niftyFallbackQuote.changePct >= 0 ? "+" : ""}
+                                  {fmtNum(niftyFallbackQuote.changePct, 2)}%)
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[11px] text-zinc-300">
+                          {useFallback
+                            ? `${m?.feedStatus ?? "MARKET_CLOSED"} · ${niftyFallbackQuote.label ?? "LAST CLOSE"}${
+                                niftyFallbackQuote.lastVerifiedAt
+                                  ? ` (${formatIstTimestamp(niftyFallbackQuote.lastVerifiedAt)})`
+                                  : ""
+                              }`
+                            : (m?.feedStatus ?? "CONNECTING")}
+                        </span>
+                      </>
+                    );
+                  })()}
                 </div>
                 <div className="text-[11px] text-zinc-300 truncate">{m?.killZoneLabel ?? "—"}</div>
                 {m?.lastGatedReason && (
@@ -770,22 +827,29 @@ export function ICTPaperTradingDashboard({
       {/* Equity Curve — full card width, rupee Y-axis, baseline, max-DD shading, tooltip */}
       <div className="p-4 rounded-xl bg-[#11161f] border border-white/10 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-          <div className="flex items-center gap-2 font-bold text-zinc-100">
-            <TrendingUp className="w-4 h-4 text-emerald-400" />
-            <span>EQUITY CURVE (₹)</span>
-            <span className="font-normal text-zinc-300">
-              Baseline: {fmtInr(startCapital, 0)}
-            </span>
+          <div className="space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2 font-bold text-zinc-100">
+              <TrendingUp className="w-4 h-4 text-emerald-400" />
+              <span>EQUITY CURVE (₹)</span>
+              <span className="font-normal text-zinc-300">
+                Baseline: {fmtInr(startCapital, 0)}
+              </span>
+            </div>
+            {equityChart && (
+              <div className="text-[11px] text-zinc-300">
+                Scope: <strong>Total ICT ledger</strong> (IN-SCOPE + GOLD/BTCUSDT) · Window: {fmtShortIst(equityChart.firstTs)} → {fmtShortIst(equityChart.lastTs)} IST · {state?.equityHistory?.length ?? 0} snapshots
+              </div>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-3 text-zinc-300">
             {equityChart?.ddRect && (
-              <span className="text-rose-300 font-bold">
-                Max DD: -{fmtInr(equityChart.ddRect.maxDdAbs, 0)} ({fmtNum(equityChart.ddRect.maxDdPct, 2)}%)
+              <span
+                className="text-rose-300 font-bold"
+                title="Peak-to-trough drawdown across the plotted Total ICT ledger equity snapshots"
+              >
+                Max DD (Total ledger): -{fmtInr(equityChart.ddRect.maxDdAbs, 0)} ({fmtNum(equityChart.ddRect.maxDdPct, 2)}%)
               </span>
             )}
-            <span>
-              {state?.equityHistory?.length ?? 0} snapshots
-            </span>
           </div>
         </div>
         {equityChart ? (
@@ -923,8 +987,14 @@ export function ICTPaperTradingDashboard({
       <div className="rounded-xl bg-[#11161f] border border-white/10 overflow-hidden">
         <div className="p-3.5 border-b border-white/10 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-bold text-zinc-100 text-xs">
-              ACTIVE &amp; CLOSED PAPER TRADES — {filteredTrades.length === 0 ? "0 of 0" : `${visibleTrades.length} of ${filteredTrades.length}`}
+            <span
+              className="font-bold text-zinc-100 text-xs"
+              title="Headline KPIs reflect IN-SCOPE Indian ICT trades only. The table defaults to ALL (TOTAL, including secondary out-of-scope feeds GOLD/BTCUSDT and Screener 1m rows)."
+            >
+              ACTIVE &amp; CLOSED PAPER TRADES — {filteredTrades.length === 0 ? "0 of 0" : `${visibleTrades.length} of ${filteredTrades.length}`} TOTAL{" "}
+              <span className="text-[11px] font-normal text-zinc-300">
+                (IN-SCOPE: {chipCounts.gtf["PASS"] + chipCounts.gtf["NO-TRADE"]} · OUT-OF-SCOPE: {chipCounts.gtf["OUT-OF-SCOPE"]})
+              </span>
             </span>
             <div className="flex flex-wrap items-center gap-2">
               {hasActiveFilter && (
@@ -1086,15 +1156,17 @@ export function ICTPaperTradingDashboard({
                       : gtfGate.status === "NO-TRADE"
                         ? "bg-rose-500/15 text-rose-300 border-rose-500/35"
                         : "bg-zinc-500/15 text-zinc-200 border-white/20";
+                  const isOutOfScopeRow = gtfGate.status === "OUT-OF-SCOPE";
                   const riskAudit = getRiskCapAudit(t.risk_pct, {
                     riskReason: t.riskReason,
                     riskCutActive: state?.riskCutActive,
+                    isOutOfScope: isOutOfScopeRow,
                   });
                   const kzLabel = t.kzLabel ?? getKillZoneLabel(t);
 
                   return (
                     <tr key={t.id} className="hover:bg-white/5 align-top">
-                      <td className="px-3 py-2.5 font-bold text-zinc-100">
+                      <td className="px-3 py-2 font-bold text-zinc-100 leading-snug">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="whitespace-nowrap">{displaySymbol}</span>
                           <span
@@ -1139,12 +1211,12 @@ export function ICTPaperTradingDashboard({
                           </span>
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 text-[11px]">
+                      <td className="px-3 py-2 text-[11px] leading-tight">
                         <div className="text-zinc-100">In: {entryIst}</div>
                         <div className="text-zinc-300">Out: {exitIst}</div>
                         <div className="text-cyan-300 font-bold mt-0.5">Hold: {holdStr}</div>
                       </td>
-                      <td className="px-3 py-2.5 text-[11px]">
+                      <td className="px-3 py-2 text-[11px] leading-tight">
                         <div className="text-zinc-100 font-bold">Entry: {fmtNum(t.entry_price)}</div>
                         <div className="text-zinc-300">
                           SL: {fmtNum(t.sl_price)}{" "}
@@ -1202,7 +1274,7 @@ export function ICTPaperTradingDashboard({
                           Charges: {fmtInr(estCharges)}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 text-zinc-200 whitespace-normal min-w-[300px] text-[11px] leading-relaxed break-words">
+                      <td className="px-3 py-2 text-zinc-200 whitespace-normal min-w-[280px] max-w-[420px] text-[11px] leading-snug break-words">
                         <div>
                           <span className="text-zinc-300 font-bold uppercase">Trigger: </span>
                           <span>{logic.setupTrigger}</span>

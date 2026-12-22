@@ -209,6 +209,12 @@ describe("gtfPreTradeAlerts", () => {
       severity: "VIOLATION",
       badgeLabel: "VIOLATION (1.50% > 1.00%)",
     });
+    // Out-of-scope rows (GOLD/BTCUSDT) are excluded from GTF violation flags
+    expect(getRiskCapAudit(0.5, { isOutOfScope: true })).toMatchObject({
+      isInvariant: true,
+      severity: "OUT_OF_SCOPE",
+      badgeLabel: null,
+    });
   });
 
   it("computes per-order statutory charge schedule with formula tooltip", () => {
