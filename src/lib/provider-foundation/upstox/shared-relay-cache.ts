@@ -60,9 +60,22 @@ export function buildUpstoxCacheKey(input: UpstoxCacheKeyInput): string {
     : `upstox:${endpoint}:${instrument}:${expiry}`;
 }
 
+export interface RelayCacheStats {
+  readonly hits: number;
+  readonly misses: number;
+  readonly inFlightDedupes: number;
+  readonly skippedCache: number;
+  readonly errors: number;
+}
+
 export class SharedUpstoxRelayCache {
   private readonly entries = new Map<string, CacheEntry<unknown>>();
   private readonly inFlight = new Map<string, Promise<CachedRelayResult<unknown>>>();
+  private hits = 0;
+  private misses = 0;
+  private inFlightDedupes = 0;
+  private skippedCache = 0;
+  private errors = 0;
 
   constructor(private readonly defaultTtlMs = 5_000) {}
 
@@ -76,6 +89,7 @@ export class SharedUpstoxRelayCache {
     options?: {
       readonly ttlMs?: number;
       readonly nowMs?: number;
+      readonly shouldCache?: (result: { readonly data: T | null }) => boolean;
     },
   ): Promise<CachedRelayResult<T>> {
     const key = buildUpstoxCacheKey(keyInput);
@@ -84,6 +98,7 @@ export class SharedUpstoxRelayCache {
 
     const existing = this.entries.get(key) as CacheEntry<T> | undefined;
     if (existing && existing.expiresAtMs > nowMs) {
+      this.hits += 1;
       return {
         data: existing.data,
         metadata: {
@@ -95,12 +110,17 @@ export class SharedUpstoxRelayCache {
         },
       };
     }
+    if (existing) {
+      this.entries.delete(key);
+    }
 
     const activePromise = this.inFlight.get(key) as Promise<CachedRelayResult<T>> | undefined;
     if (activePromise) {
+      this.inFlightDedupes += 1;
       return activePromise;
     }
 
+    this.misses += 1;
     const run = (async (): Promise<CachedRelayResult<T>> => {
       try {
         const fetched = await fetcher();
@@ -109,8 +129,9 @@ export class SharedUpstoxRelayCache {
         const provider = fetched.provider?.trim() || "UPSTOX";
         const sourceTimestamp = fetched.sourceTimestamp ?? null;
         const expiresAtMs = finishedAtMs + ttlMs;
+        const cacheAllowed = options?.shouldCache ? options.shouldCache(fetched) : true;
 
-        if (ttlMs > 0) {
+        if (ttlMs > 0 && cacheAllowed) {
           this.entries.set(key, {
             data: fetched.data,
             provider,
@@ -118,6 +139,8 @@ export class SharedUpstoxRelayCache {
             fetchedAt,
             expiresAtMs,
           });
+        } else {
+          this.skippedCache += 1;
         }
 
         return {
@@ -130,6 +153,9 @@ export class SharedUpstoxRelayCache {
             expiresAtMs,
           },
         };
+      } catch (err) {
+        this.errors += 1;
+        throw err;
       } finally {
         this.inFlight.delete(key);
       }
@@ -139,9 +165,28 @@ export class SharedUpstoxRelayCache {
     return run;
   }
 
+  getStats(): RelayCacheStats {
+    return {
+      hits: this.hits,
+      misses: this.misses,
+      inFlightDedupes: this.inFlightDedupes,
+      skippedCache: this.skippedCache,
+      errors: this.errors,
+    };
+  }
+
+  resetStats(): void {
+    this.hits = 0;
+    this.misses = 0;
+    this.inFlightDedupes = 0;
+    this.skippedCache = 0;
+    this.errors = 0;
+  }
+
   clear(): void {
     this.entries.clear();
     this.inFlight.clear();
+    this.resetStats();
   }
 
   size(): number {

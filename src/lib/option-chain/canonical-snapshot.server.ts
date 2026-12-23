@@ -12,6 +12,59 @@ import type { OptionChainProviderMeta } from "./provider";
 import type { QualityReport } from "./data-quality";
 import type { OptionChainCapability } from "./capability";
 import { evaluateOptionChainCapability } from "./capability";
+import {
+  SharedUpstoxRelayCache,
+  type RelayCacheStats,
+} from "../provider-foundation/upstox/shared-relay-cache";
+import { redactUpstoxMessage } from "../provider-foundation/upstox/upstox-http.server";
+
+/**
+ * Endpoint-specific TTL for Upstox `v2/option/chain` snapshots (10s).
+ * Consolidates concurrent bursts across OI collector (20s), liquidity collector (120s),
+ * Decision Center, GTI Summary, Combined PCR, LTP Calculator, and Options Chain UI
+ * without masking intraday market moves or caching failed/mock responses.
+ */
+export const OPTION_CHAIN_RELAY_TTL_MS = 10_000;
+
+const canonicalOptionChainRelayCache = new SharedUpstoxRelayCache(OPTION_CHAIN_RELAY_TTL_MS);
+
+export function getCanonicalOptionChainRelayStats(): RelayCacheStats {
+  return canonicalOptionChainRelayCache.getStats();
+}
+
+export function getCanonicalOptionChainRelayInFlightSize(): number {
+  return canonicalOptionChainRelayCache.inFlightSize();
+}
+
+export function _resetCanonicalOptionChainRelayCache(): void {
+  canonicalOptionChainRelayCache.clear();
+}
+
+function buildFailedCanonicalResult(
+  input: CanonicalSnapshotInput,
+  providerId: string,
+  safeError: string,
+): CanonicalSnapshotResult {
+  const now = new Date().toISOString();
+  const meta: OptionChainProviderMeta = {
+    providerId: providerId.trim() || "UPSTOX",
+    status: "UNAVAILABLE",
+    latencyMs: 0,
+    fetchedAt: now,
+    safeError,
+    upstreamCode: null,
+  };
+  const capability = evaluateOptionChainCapability({
+    underlying: input.underlying,
+    requestedExpiry: input.expiry ?? null,
+    ok: false,
+    snapshot: null,
+    quality: null,
+    meta,
+    nowIso: now,
+  });
+  return { ok: false, snapshot: null, quality: null, atm: null, meta, capability };
+}
 
 export interface CanonicalSnapshotInput {
   readonly underlying: OptionUnderlying;
@@ -29,7 +82,7 @@ export interface CanonicalSnapshotResult {
   readonly capability: OptionChainCapability;
 }
 
-export async function fetchCanonicalOptionChain(
+async function fetchCanonicalOptionChainUncached(
   input: CanonicalSnapshotInput,
 ): Promise<CanonicalSnapshotResult> {
   const { UpstoxOptionChainProvider } = await import("./upstox-provider.server");
@@ -81,4 +134,61 @@ export async function fetchCanonicalOptionChain(
   });
 
   return { ok: true, snapshot: res.snapshot, quality, atm, meta: res.meta, capability };
+}
+
+/**
+ * Canonical server entry point for option-chain snapshots.
+ *
+ * `useMock: true` is restricted to `NODE_ENV === "test"`. Outside tests, supplying
+ * `useMock: true` explicitly returns a failed canonical result (`status: "UNAVAILABLE"`)
+ * rather than silently falling through to live Upstox or serving mock data.
+ */
+export async function fetchCanonicalOptionChain(
+  input: CanonicalSnapshotInput,
+): Promise<CanonicalSnapshotResult> {
+  if (input.useMock) {
+    if (process.env.NODE_ENV === "test") {
+      return fetchCanonicalOptionChainUncached(input);
+    }
+    return buildFailedCanonicalResult(
+      input,
+      "MOCK",
+      "Mock option-chain mode is restricted to NODE_ENV === 'test'.",
+    );
+  }
+
+  try {
+    const relayed = await canonicalOptionChainRelayCache.getOrFetch<CanonicalSnapshotResult>(
+      {
+        endpoint: "v2/option/chain",
+        instrument: input.underlying,
+        expiry: input.expiry ?? null,
+      },
+      async () => {
+        const result = await fetchCanonicalOptionChainUncached(input);
+        return {
+          data: result,
+          provider: result.meta.providerId?.trim() || "UPSTOX",
+          sourceTimestamp: result.snapshot?.timestamp ?? result.meta.fetchedAt ?? null,
+        };
+      },
+      {
+        ttlMs: OPTION_CHAIN_RELAY_TTL_MS,
+        shouldCache: (entry) =>
+          Boolean(
+            entry.data &&
+              entry.data.ok &&
+              entry.data.snapshot &&
+              entry.data.snapshot.dataQuality !== "FAILED",
+          ),
+      },
+    );
+
+    return relayed.data ?? buildFailedCanonicalResult(input, "UPSTOX", "empty relay response");
+  } catch (err) {
+    const safeError = redactUpstoxMessage(
+      err instanceof Error ? err.message : "canonical option-chain fetch failed",
+    ).slice(0, 200);
+    return buildFailedCanonicalResult(input, "UPSTOX", safeError);
+  }
 }
