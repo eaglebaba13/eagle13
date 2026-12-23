@@ -79,7 +79,7 @@ export const getLiveCandleBootstrap = createServerFn({ method: "GET" })
     );
 
     const deepData = await getDeepMultiTimeframeCandles(symbol, intervalMs, data.refresh === true);
-    let series: import("./provider-foundation/indstocks/candle-aggregator").MergedCandlePoint[] =
+    const series: import("./provider-foundation/indstocks/candle-aggregator").MergedCandlePoint[] =
       deepData.candles.map((c) => ({
         x: c.x,
         y: c.y,

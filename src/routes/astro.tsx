@@ -198,7 +198,9 @@ function AstroWorkstationPage() {
           try {
             osc.stop();
             ctx.close();
-          } catch {}
+          } catch {
+            /* ignore audio stop/close errors */
+          }
         }, duration + 50);
       }
     } catch {

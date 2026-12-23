@@ -1290,7 +1290,7 @@ export const sendTelegramTestPing = createServerFn({ method: "POST" })
   });
 
 export const dispatchVolumeProfileAlert = createServerFn({ method: "POST" })
-  .inputValidator((signal: any) => signal)
+  .inputValidator((signal: import("../orderflow/volume-profile-signals").VolumeProfileSignal) => signal)
   .handler(async ({ data }) => {
     const { requireStrictSuperadmin } = await import("../auth/admin-auth.server");
     await requireStrictSuperadmin();
@@ -1304,7 +1304,7 @@ export const dispatchVolumeProfileAlert = createServerFn({ method: "POST" })
   });
 
 export const dispatchVWAPAlert = createServerFn({ method: "POST" })
-  .inputValidator((signal: any) => signal)
+  .inputValidator((signal: import("../orderflow/vwap-signals").VWAPExecutionSignal) => signal)
   .handler(async ({ data }) => {
     const { requireStrictSuperadmin } = await import("../auth/admin-auth.server");
     await requireStrictSuperadmin();

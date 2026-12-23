@@ -793,7 +793,7 @@ function ChronoWheelPage() {
               <div className="relative">
                 <select
                   value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as any)}
+                  onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
                   className="bg-zinc-900 border border-zinc-700/80 rounded-lg px-2.5 py-1.5 text-xs font-mono text-zinc-200 outline-none cursor-pointer focus:border-amber-500/60 transition-colors"
                 >
                   <option value="winRate">Sort: Win Rate %</option>

@@ -36,7 +36,9 @@ export function applyFontScaleToDOM(scale: number): number {
     try {
       window.localStorage.setItem(STORAGE_KEY, String(validScale));
       window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: { scale: validScale } }));
-    } catch {}
+    } catch {
+      /* ignore storage/event errors */
+    }
   }
   return validScale;
 }

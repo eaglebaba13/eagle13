@@ -12,7 +12,7 @@ describe("OptionChainTable · Strike Depth & Spot Divider Invariant Tests", () =
     const testDepths = [5, 10, 15, 20];
 
     for (const depth of testDepths) {
-      let atmIndex = strikes.findIndex((s) => s.isAtm || s.strike === atmStrike);
+      const atmIndex = strikes.findIndex((s) => s.isAtm || s.strike === atmStrike);
       const start = Math.max(0, atmIndex - depth);
       const end = Math.min(strikes.length, atmIndex + depth + 1);
       const visible = strikes.slice(start, end);

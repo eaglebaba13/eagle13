@@ -223,7 +223,13 @@ export const savePlanAdmin = createServerFn({ method: "POST" })
     // Optional Supabase table sync
     try {
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-      await (supabaseAdmin.from as any)("subscription_plans").upsert({
+      type SubscriptionPlansTable = {
+        upsert: (row: Record<string, unknown>) => PromiseLike<unknown>;
+      };
+      const supabaseFrom = supabaseAdmin.from as unknown as (
+        table: string,
+      ) => SubscriptionPlansTable;
+      await supabaseFrom("subscription_plans").upsert({
         id: updatedPlan.id,
         name: updatedPlan.name,
         code: updatedPlan.code,

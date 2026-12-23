@@ -450,7 +450,9 @@ function getCachedOverrides(): Record<string, Partial<NavItem>> {
   try {
     const raw = localStorage.getItem("eb_nav_overrides");
     if (raw) return JSON.parse(raw);
-  } catch {}
+  } catch {
+    /* ignore localStorage parse errors */
+  }
   return {};
 }
 

@@ -93,12 +93,29 @@ function crc32(bytes: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
+function stripControlChars(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    const isUnsafeControl =
+      code <= 0x08 ||
+      code === 0x0b ||
+      code === 0x0c ||
+      (code >= 0x0e && code <= 0x1f) ||
+      code === 0x7f;
+    if (!isUnsafeControl) {
+      out += raw[i];
+    }
+  }
+  return out;
+}
+
 /**
  * Neutralize spreadsheet formula injection payloads (`=`, `+`, `-`, `@`, tab, CR)
  * and strip unsafe XML control characters.
  */
 export function sanitizeSpreadsheetText(raw: string): string {
-  const cleaned = raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
+  const cleaned = stripControlChars(raw);
   if (cleaned.length === 0) return "";
   const firstChar = cleaned[0];
   const trimmedStart = cleaned.trimStart();

@@ -333,7 +333,7 @@ Based on your specified account capital of **₹${capital.toLocaleString("en-IN"
 
 #### 2. The Quantitative Physics Behind This Cycle
 In Gann analysis and synodic cycle modeling, stock liquidity and institutional order placement fluctuate in synchronization with lunar gravitational waxing and waning:
-1. **Longitudinal Angle Backtesting:** Instead of tracking arbitrary Gregorian calendar days (which drift by ~11 days annually), ChronoWheel backtracks the exact **Moon-Sun longitudinal separation angle** ($\theta = (\lambda_{\text{moon}} - \lambda_{\text{sun}}) \pmod{360^\circ}$) across **T-1 to T-10** historical years.
+1. **Longitudinal Angle Backtesting:** Instead of tracking arbitrary Gregorian calendar days (which drift by ~11 days annually), ChronoWheel backtracks the exact **Moon-Sun longitudinal separation angle** ($\theta = (lambda_{\text{moon}} - lambda_{\text{sun}}) pmod{360^circ}$) across **T-1 to T-10** historical years.
 2. **Historical Consistency:** Across ${cycle?.lookbackYears ?? 10} backtracked occurrences of this specific lunar window, **${stock.symbol}** delivered positive returns in **${stock.winRate}%** of instances with an average return of **${stock.avgReturn > 0 ? "+" : ""}${stock.avgReturn.toFixed(2)}%**.
 3. **Sector Harmonic:** Stocks in the **${stock.sector}** sector exhibit pronounced sensitivity during this phase due to cyclical rotation and quarterly institutional rebalancing.`,
       bullets: [

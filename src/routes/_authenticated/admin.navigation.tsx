@@ -180,7 +180,9 @@ function AdminNavigationPage() {
         }
         try {
           localStorage.setItem("eb_nav_overrides", JSON.stringify(map));
-        } catch {}
+        } catch {
+          /* ignore localStorage quota errors */
+        }
         setMsg("Navigation configuration saved and applied globally!");
       }
     } catch (e) {
@@ -202,7 +204,9 @@ function AdminNavigationPage() {
         setItems(res.items);
         try {
           localStorage.removeItem("eb_nav_overrides");
-        } catch {}
+        } catch {
+          /* ignore localStorage errors */
+        }
         setMsg("Navigation reset to system registry defaults!");
       }
     } catch (e) {

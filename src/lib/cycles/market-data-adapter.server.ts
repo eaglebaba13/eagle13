@@ -135,7 +135,7 @@ export async function fetchRealLiveQuote(
   // 1. Check in-process Upstox V3 live WebSocket tick cache if running
   try {
     const stream = getLiveMarketStream();
-    const snap = stream.getSnapshot(clean as any);
+    const snap = stream.getSnapshot(clean as Parameters<typeof stream.getSnapshot>[0]);
     if (snap?.lastTick?.ltp && snap.lastTick.ltp > 0) {
       const ltp = Math.round(snap.lastTick.ltp * 100) / 100;
       const prevClose = snap.currentCandle?.open ?? ltp;

@@ -33,7 +33,7 @@ const input = z.object({
 
 export function sanitizeAssistantOutput(value: string): string {
   const forbidden = [
-    /(?:sk-|AIza|ghp_|sb_secret_|Bearer\s+[A-Za-z0-9._\-]{12,})[A-Za-z0-9_\-]*/gi,
+    /(?:sk-|AIza|ghp_|sb_secret_|Bearer\s+[A-Za-z0-9._-]{12,})[A-Za-z0-9_-]*/gi,
     /(?:password|api[_ -]?key|access[_ -]?token|service[_ -]?role[_ -]?key|secret)\s*[:=]\s*\S+/gi,
     /process\.env\.[A-Z0-9_]+/g,
     /(?:SELECT|INSERT|UPDATE|DELETE)\s+.{0,100}\s+(?:FROM|INTO|SET)\b/gi,

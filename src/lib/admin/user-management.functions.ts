@@ -55,7 +55,19 @@ function resolvePlanName(planId: string | null | undefined): string {
   return "Free";
 }
 
-export async function assertAdminAccess(context?: any): Promise<{ callerId: string; callerRole: AppRole }> {
+export interface AdminAccessContext {
+  readonly auth?: {
+    readonly user?: { readonly id?: string | null; readonly email?: string | null } | null;
+    readonly userId?: string | null;
+  } | null;
+  readonly userId?: string | null;
+  readonly claims?: { readonly sub?: string | null; readonly email?: string | null } | null;
+  readonly isGuest?: boolean | null;
+}
+
+export async function assertAdminAccess(
+  context?: AdminAccessContext,
+): Promise<{ callerId: string; callerRole: AppRole }> {
   // Gracefully resolve identity across context permutations
   const userId =
     context?.auth?.user?.id ||

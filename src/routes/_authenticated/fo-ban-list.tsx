@@ -59,7 +59,7 @@ function FoBanListPage() {
       setTelegramStatus(res.message);
       setTimeout(() => setTelegramStatus(null), 5000);
     },
-    onError: (err: any) => {
+    onError: (err: Error) => {
       setTelegramStatus(`Failed: ${err.message ?? "Network error"}`);
       setTimeout(() => setTelegramStatus(null), 5000);
     },

@@ -15,7 +15,9 @@ export function getCachedFeatures(): SiteFeaturesConfig {
         return { ...DEFAULT_FEATURES_CONFIG, ...parsed };
       }
     }
-  } catch {}
+  } catch {
+    /* ignore storage parse errors */
+  }
   return DEFAULT_FEATURES_CONFIG;
 }
 
@@ -23,5 +25,7 @@ export function setCachedFeatures(features: SiteFeaturesConfig): void {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(FEATURES_STORAGE_KEY, JSON.stringify(features));
-  } catch {}
+  } catch {
+    /* ignore storage quota errors */
+  }
 }

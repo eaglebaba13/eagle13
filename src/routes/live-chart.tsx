@@ -987,11 +987,12 @@ function LiveChartSelection({
 
       for (const p of planetsToUse) {
         try {
+          const maybeAbsDegree = (p as { absDegree?: unknown }).absDegree;
           const rawDeg =
             typeof p.degree === "number" && Number.isFinite(p.degree)
               ? p.degree
-              : typeof (p as any).absDegree === "number" && Number.isFinite((p as any).absDegree)
-                ? (p as any).absDegree
+              : typeof maybeAbsDegree === "number" && Number.isFinite(maybeAbsDegree)
+                ? maybeAbsDegree
                 : 0;
           // Normalize to degree-within-sign [0, 30)
           let normalizedDegree = ((rawDeg % 30) + 30) % 30;

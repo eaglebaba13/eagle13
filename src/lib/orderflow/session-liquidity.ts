@@ -117,7 +117,7 @@ export function calculateSessionLiquidity(
 
   // Strictly enforce pdh >= pdl
   let safePdh = Math.max(pdh, pdl);
-  let safePdl = Math.min(pdh, pdl);
+  const safePdl = Math.min(pdh, pdl);
   if (safePdh <= safePdl) {
     safePdh = safePdl + Math.max(currentPrice * 0.005, 0.5);
   }
@@ -139,7 +139,7 @@ export function calculateSessionLiquidity(
 
   // Strictly enforce pwh >= pwl and outer bounds
   let safePwh = Math.max(pwh, pwl);
-  let safePwl = Math.min(pwh, pwl);
+  const safePwl = Math.min(pwh, pwl);
   if (safePwh <= safePwl) {
     safePwh = safePwl + Math.max(currentPrice * 0.01, 1.0);
   }
