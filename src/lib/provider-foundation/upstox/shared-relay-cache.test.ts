@@ -190,4 +190,94 @@ describe("SharedUpstoxRelayCache", () => {
       errors: 0,
     });
   });
+
+  it("normalizes whitespace-only provider identity to UPSTOX", async () => {
+    const cache = new SharedUpstoxRelayCache(5_000);
+    const wsRes = await cache.getOrFetch(
+      { endpoint: "quote", instrument: "NIFTY" },
+      async () => ({ data: { spot: 25400 }, provider: "   \t  " }),
+    );
+    expect(wsRes.metadata.provider).toBe("UPSTOX");
+
+    const trimmedRes = await cache.getOrFetch(
+      { endpoint: "quote", instrument: "BANKNIFTY" },
+      async () => ({ data: { spot: 53200 }, provider: " NSE_FO " }),
+    );
+    expect(trimmedRes.metadata.provider).toBe("NSE_FO");
+  });
+
+  it("tracks skippedCache when ttlMs is zero and caching is disabled", async () => {
+    const cache = new SharedUpstoxRelayCache(0);
+    const fetcher = vi.fn().mockResolvedValue({ data: { spot: 25400 }, provider: "UPSTOX" });
+
+    const r1 = await cache.getOrFetch({ endpoint: "quote", instrument: "NIFTY" }, fetcher, {
+      ttlMs: 0,
+    });
+    const r2 = await cache.getOrFetch({ endpoint: "quote", instrument: "NIFTY" }, fetcher, {
+      ttlMs: 0,
+    });
+
+    expect(r1.metadata.cacheHit).toBe(false);
+    expect(r2.metadata.cacheHit).toBe(false);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(cache.size()).toBe(0);
+    expect(cache.getStats()).toEqual({
+      hits: 0,
+      misses: 2,
+      inFlightDedupes: 0,
+      skippedCache: 2,
+      errors: 0,
+    });
+  });
+
+  it("evicts expired entries on miss even when follow-up skips cache or errors", async () => {
+    const cache = new SharedUpstoxRelayCache(5_000);
+    const seedFetcher = vi.fn().mockResolvedValue({ data: { ok: true }, provider: "UPSTOX" });
+
+    await cache.getOrFetch({ endpoint: "quote", instrument: "NIFTY" }, seedFetcher, {
+      nowMs: 1_000,
+      ttlMs: 5_000,
+    });
+    expect(cache.size()).toBe(1);
+
+    // Expired at nowMs=7_000 with shouldCache=false -> stale entry must be deleted
+    await cache.getOrFetch(
+      { endpoint: "quote", instrument: "NIFTY" },
+      async () => ({ data: { ok: false }, provider: "UPSTOX" }),
+      { nowMs: 7_000, ttlMs: 5_000, shouldCache: (e) => Boolean(e.data?.ok) },
+    );
+    expect(cache.size()).toBe(0);
+
+    // Re-seed another entry, let it expire, then follow up with ttlMs=0 -> stale entry deleted
+    await cache.getOrFetch({ endpoint: "quote", instrument: "BANKNIFTY" }, seedFetcher, {
+      nowMs: 10_000,
+      ttlMs: 1_000,
+    });
+    expect(cache.size()).toBe(1);
+
+    await cache.getOrFetch({ endpoint: "quote", instrument: "BANKNIFTY" }, seedFetcher, {
+      nowMs: 12_000,
+      ttlMs: 0,
+    });
+    expect(cache.size()).toBe(0);
+
+    // Re-seed, let it expire, then throw on follow-up -> stale entry deleted and error recorded
+    await cache.getOrFetch({ endpoint: "quote", instrument: "FINNIFTY" }, seedFetcher, {
+      nowMs: 20_000,
+      ttlMs: 1_000,
+    });
+    expect(cache.size()).toBe(1);
+
+    await expect(
+      cache.getOrFetch(
+        { endpoint: "quote", instrument: "FINNIFTY" },
+        async () => {
+          throw new Error("boom");
+        },
+        { nowMs: 22_000, ttlMs: 1_000 },
+      ),
+    ).rejects.toThrow("boom");
+    expect(cache.size()).toBe(0);
+    expect(cache.inFlightSize()).toBe(0);
+  });
 });

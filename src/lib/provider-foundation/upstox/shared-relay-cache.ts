@@ -110,6 +110,9 @@ export class SharedUpstoxRelayCache {
         },
       };
     }
+    if (existing) {
+      this.entries.delete(key);
+    }
 
     const activePromise = this.inFlight.get(key) as Promise<CachedRelayResult<T>> | undefined;
     if (activePromise) {
@@ -136,7 +139,7 @@ export class SharedUpstoxRelayCache {
             fetchedAt,
             expiresAtMs,
           });
-        } else if (ttlMs > 0 && !cacheAllowed) {
+        } else {
           this.skippedCache += 1;
         }
 

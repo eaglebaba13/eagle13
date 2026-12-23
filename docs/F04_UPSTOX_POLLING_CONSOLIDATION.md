@@ -37,10 +37,11 @@
 - **`v2/option/chain` — `10_000 ms` (10s):** Aligns with the fastest Node.js collector (`20s` OI scanner) while collapsing concurrent bursts across UI routes, alert heartbeats, Decision Center, Combined PCR, GTI Summary, and Liquidity Heatmap into a single upstream request.
 - **`v2/option/contract` — `300_000 ms` (5 min):** Exchange expiry calendars do not change minute-by-minute; matches the existing 300s expiry cache in `backend/ict_paper_engine.py` and eliminates redundant contract requests on every `fetchSnapshot()`.
 - **Safety Invariants:**
-  - Explicit `useMock` test paths bypass the relay cache entirely.
+  - Explicit `useMock` test paths bypass the relay cache only when `NODE_ENV === "test"`; outside test environments, `useMock: true` explicitly returns a failed `UNAVAILABLE` canonical result instead of silently hitting live Upstox or returning mock data.
+  - Unexpected upstream exceptions from `getOrFetch()` are caught at the canonical boundary, redacted, and mapped to structured `UNAVAILABLE` / `PROVIDER_ERROR` results while cleaning up `inFlight` tracking.
   - Custom injected `UpstoxHttpClient` instances bypass the shared expiry cache so unit tests remain fully isolated.
-  - Failed responses (`!ok`, `!snapshot`, `dataQuality === "FAILED"`, or empty expiry lists) are **never cached** (`shouldCache` predicate returns `false`, incrementing `skippedCache`).
-  - Cache keys use injective typed encoding across `endpoint`, `instrument`, `expiry`, and sorted `params`.
+  - Failed responses (`!ok`, `!snapshot`, `dataQuality === "FAILED"`, or empty expiry lists) and zero-TTL reads are **never cached** (incrementing `skippedCache`), and expired cache entries encountered on a miss are evicted immediately.
+  - Cache keys use injective typed encoding across `endpoint`, `instrument`, `expiry`, and sorted `params`, with trimmed provider IDs defaulting to `"UPSTOX"`.
   - Protected math engines (8 files) and broker execution controls remain strictly untouched.
 
 ---
